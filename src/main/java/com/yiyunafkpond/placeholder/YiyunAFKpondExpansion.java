@@ -92,21 +92,16 @@ public class YiyunAFKpondExpansion extends PlaceholderExpansion {
     }
 
     private String handlePondPlaceholder(String identifier, PlayerData playerData, String currentPondId) {
-        String[] parts = identifier.split("_", 3);
-        if (parts.length < 3) return null;
+        String[] parts = splitPondIdentifier(identifier);
+        if (parts == null) return null;
 
-        String targetPondId;
-        if (parts[1].equals("current")) {
-            if (currentPondId == null) return "0";
-            targetPondId = currentPondId;
-        } else {
-            targetPondId = parts[1];
-        }
+        String targetPondId = parts[0].equals("current") ? currentPondId : parts[0];
+        if (targetPondId == null) return "0";
 
         Pond pond = plugin.getPondManager().getPond(targetPondId);
         if (pond == null) return null;
 
-        String property = parts[2];
+        String property = parts[1];
 
         switch (property) {
             case "name":
@@ -114,7 +109,7 @@ public class YiyunAFKpondExpansion extends PlaceholderExpansion {
             case "enabled":
                 return String.valueOf(pond.isEnabled());
             case "online":
-                return String.valueOf(plugin.getPondManager().getPlayersInPond(pond).size());
+                return String.valueOf(plugin.getPondManager().getTrackedPlayerCount(targetPondId));
             case "today-xp":
                 return String.valueOf(playerData.getDailyExpByPool(targetPondId));
             case "today-money":
@@ -136,6 +131,18 @@ public class YiyunAFKpondExpansion extends PlaceholderExpansion {
             default:
                 return null;
         }
+    }
+
+    /**
+     * 将 pond_&lt;池ID&gt;_&lt;属性&gt; 拆分为 [池ID, 属性]。
+     * 池 ID 允许包含下划线而属性名（name、today-xp 等）不含下划线，因此按最后一个下划线切分。
+     */
+    static String[] splitPondIdentifier(String identifier) {
+        if (identifier == null || !identifier.startsWith("pond_")) return null;
+        String rest = identifier.substring("pond_".length());
+        int separator = rest.lastIndexOf('_');
+        if (separator <= 0 || separator == rest.length() - 1) return null;
+        return new String[]{rest.substring(0, separator), rest.substring(separator + 1)};
     }
 
     public void registerExpansion() {

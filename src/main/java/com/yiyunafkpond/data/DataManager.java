@@ -665,22 +665,41 @@ public class DataManager {
                 + "DO UPDATE SET successful_rolls=excluded.successful_rolls";
 
         java.sql.Date today = java.sql.Date.valueOf(LocalDate.now());
-        try (PreparedStatement delete = conn.prepareStatement(
-                "DELETE FROM `" + dbPrefix + "player_item_daily` WHERE uuid = ? AND daily_date = ?")) {
-            delete.setString(1, data.getUuid().toString());
-            delete.setDate(2, today);
-            delete.executeUpdate();
-        }
-
-        try (PreparedStatement pstmt = conn.prepareStatement(storageType.equals("sqlite") ? sqliteUpsert : mysqlUpsert)) {
-            for (Map.Entry<String, Integer> entry : data.getPoolTodayItemRolls().entrySet()) {
-                pstmt.setString(1, data.getUuid().toString());
-                pstmt.setString(2, entry.getKey());
-                pstmt.setDate(3, today);
-                pstmt.setInt(4, entry.getValue());
-                pstmt.addBatch();
+        // 先删后插放在同一事务里，避免中途失败丢失当日物品计数
+        boolean originalAutoCommit = conn.getAutoCommit();
+        try {
+            conn.setAutoCommit(false);
+            try (PreparedStatement delete = conn.prepareStatement(
+                    "DELETE FROM `" + dbPrefix + "player_item_daily` WHERE uuid = ? AND daily_date = ?")) {
+                delete.setString(1, data.getUuid().toString());
+                delete.setDate(2, today);
+                delete.executeUpdate();
             }
-            pstmt.executeBatch();
+
+            try (PreparedStatement pstmt = conn.prepareStatement(storageType.equals("sqlite") ? sqliteUpsert : mysqlUpsert)) {
+                for (Map.Entry<String, Integer> entry : data.getPoolTodayItemRolls().entrySet()) {
+                    pstmt.setString(1, data.getUuid().toString());
+                    pstmt.setString(2, entry.getKey());
+                    pstmt.setDate(3, today);
+                    pstmt.setInt(4, entry.getValue());
+                    pstmt.addBatch();
+                }
+                pstmt.executeBatch();
+            }
+            conn.commit();
+        } catch (SQLException e) {
+            try {
+                conn.rollback();
+            } catch (SQLException rollbackFailure) {
+                logger.warning("回滚物品奖励每日数据失败: " + rollbackFailure.getMessage());
+            }
+            throw e;
+        } finally {
+            try {
+                conn.setAutoCommit(originalAutoCommit);
+            } catch (SQLException restoreFailure) {
+                logger.warning("恢复数据库自动提交模式失败: " + restoreFailure.getMessage());
+            }
         }
     }
     

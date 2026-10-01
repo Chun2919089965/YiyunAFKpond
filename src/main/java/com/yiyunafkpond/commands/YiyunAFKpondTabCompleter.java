@@ -83,7 +83,7 @@ public class YiyunAFKpondTabCompleter implements TabCompleter {
                                 "pointinterval", "pointmaxdaily", "pointrate",
                                 "itemenabled", "iteminterval", "itemrolls", "itemchance", "itemmaxdaily", "itemoverflow",
                                 "commandinterval",
-                                "requiredpermission", "enabled",
+                                "requiredpermission", "tpentrypoint", "enabled",
                                 "entermessage", "leavemessage",
                                 "exprewardmessage", "moneyrewardmessage", "pointrewardmessage",
                                 "explimitmessage", "moneylimitmessage", "pointlimitmessage"
@@ -100,7 +100,7 @@ public class YiyunAFKpondTabCompleter implements TabCompleter {
                                 completions.addAll(List.of("interval", "continuous"));
                             } else if (property.equals("exprewardmode") || property.equals("moneyrewardmode") || property.equals("pointrewardmode")) {
                                 completions.addAll(List.of("random", "fixed"));
-                            } else if (property.equals("requiredpermission")) {
+                            } else if (property.equals("requiredpermission") || property.equals("tpentrypoint")) {
                                 completions.add("null");
                             } else if (property.equals("itemoverflow")) {
                                 completions.addAll(List.of("skip", "drop"));

@@ -71,6 +71,9 @@ public class Pond {
     
     // 权限相关
     private String requiredPermission;  // 进入池所需权限
+
+    // 传送相关
+    private Location teleportEntryPoint; // redirect 拦截模式下的传送落点（null 表示未配置）
     
     // 构造方法
     public Pond(String id, String name, World world, Location minPoint, Location maxPoint) {
@@ -108,15 +111,15 @@ public class Pond {
         this.moneyRandomMax = 15.0; // 15元
         this.moneyFixedAmount = 10.0; // 10元
         this.moneyInterval = 30;
-        this.moneyMaxDaily = 6666.0; // 6666元
+        this.moneyMaxDaily = 0.0; // 默认无上限，与加载 ponds.yml 时的缺省值保持一致
         
         // 点券默认值（默认关闭）
         this.pointRewardMode = "random";
         this.pointRandomMin = 1.0; // 1点券
         this.pointRandomMax = 5.0; // 5点券
         this.pointFixedAmount = 3.0; // 3点券
-        this.pointInterval = 0; // 默认关闭点券功能
-        this.pointMaxDaily = 0; // 默认关闭点券功能
+        this.pointInterval = 60; // 与加载缺省值一致；点券默认由 pointEnabled=false 关闭
+        this.pointMaxDaily = 0; // 默认无上限，与加载缺省值一致
         
         // 消息默认值
         this.enterMessage = "&#87CEEB(✧ω✧) 欢迎来到 &#B0E0E6" + name + " &#87CEEB挂机池~(～￣▽￣)～";
@@ -526,9 +529,17 @@ public class Pond {
     public String getRequiredPermission() {
         return requiredPermission;
     }
-    
+
     public void setRequiredPermission(String requiredPermission) {
         this.requiredPermission = requiredPermission;
+    }
+
+    public Location getTeleportEntryPoint() {
+        return teleportEntryPoint;
+    }
+
+    public void setTeleportEntryPoint(Location teleportEntryPoint) {
+        this.teleportEntryPoint = teleportEntryPoint;
     }
     
     // 消息相关的getter和setter方法

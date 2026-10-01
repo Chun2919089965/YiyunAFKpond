@@ -3,6 +3,7 @@ package com.yiyunafkpond.commands;
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.Pond;
 import com.yiyunafkpond.reward.item.ItemRewardSettings;
+import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 
 import java.util.*;
@@ -17,7 +18,7 @@ public class SetCommand implements SubCommand {
             "&#ADD8E6  点券: pointEnabled, pointRewardMode, pointRandomMin, pointRandomMax, pointFixedAmount, pointInterval, pointMaxDaily, pointRate",
             "&#ADD8E6  物品: itemEnabled, itemInterval, itemRolls, itemChance, itemMaxDaily, itemOverflow",
             "&#ADD8E6  命令: commands, commandInterval",
-            "&#ADD8E6  其他: requiredPermission, enabled, enterMessage, leaveMessage",
+            "&#ADD8E6  其他: requiredPermission, tpEntryPoint, enabled, enterMessage, leaveMessage",
             "&#ADD8E6  消息: expRewardMessage, moneyRewardMessage, pointRewardMessage, expLimitMessage, moneyLimitMessage, pointLimitMessage"
     );
 
@@ -107,6 +108,7 @@ public class SetCommand implements SubCommand {
         });
 
         map.put("commandinterval", (pond, v) -> setLongVal(pond::getCommandInterval, pond::setCommandInterval, v, 1, "命令间隔必须大于0秒！"));
+        map.put("tpentrypoint", (pond, v) -> setTeleportEntryPoint(pond, v));
         map.put("requiredpermission", (pond, v) -> {
             String old = pond.getRequiredPermission() != null ? pond.getRequiredPermission() : "null";
             pond.setRequiredPermission(v.equalsIgnoreCase("null") ? null : v);
@@ -123,6 +125,30 @@ public class SetCommand implements SubCommand {
         map.put("pointlimitmessage", (pond, v) -> setStringVal(pond::getPointLimitMessage, pond::setPointLimitMessage, v));
 
         return map;
+    }
+
+    private static String setTeleportEntryPoint(Pond pond, String value) {
+        String old = formatTeleportEntryPoint(pond.getTeleportEntryPoint());
+        if (value.equalsIgnoreCase("null")) {
+            pond.setTeleportEntryPoint(null);
+            return old;
+        }
+        String[] parts = value.trim().split("\\s+");
+        if (parts.length != 3) {
+            throw new IllegalArgumentException("传送入口点格式必须为: <x> <y> <z>（或 null 清除）！");
+        }
+        try {
+            pond.setTeleportEntryPoint(new Location(pond.getWorld(),
+                    Double.parseDouble(parts[0]), Double.parseDouble(parts[1]), Double.parseDouble(parts[2])));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("传送入口点坐标必须是数字！");
+        }
+        return old;
+    }
+
+    private static String formatTeleportEntryPoint(Location location) {
+        return location == null ? "null"
+                : String.format("%.1f %.1f %.1f", location.getX(), location.getY(), location.getZ());
     }
 
     private static String setStringVal(java.util.function.Supplier<String> getter, java.util.function.Consumer<String> setter, String value) {

@@ -2,6 +2,7 @@ package com.yiyunafkpond.security;
 
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.Pond;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
@@ -10,10 +11,26 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class SecurityManager {
+    /** 传送拦截模式。 */
+    public enum InterceptMode {
+        /** 拦截所有从池外传送到池内的传送（原 enabled: true 行为）。 */
+        ALL,
+        /** 只拦截没有该池进入权限的传送；权限判定由 PlayerListener 在传送事件中完成。 */
+        RESTRICTED,
+        /** 不取消传送，改为落到该池的传送入口点（未配置入口点的池回退为取消）。 */
+        REDIRECT,
+        /** 不拦截。 */
+        OFF
+    }
+
+    /** 放行这些原因触发的传送（末影珍珠、紫颂果等物理型传送），默认值见 config.yml。 */
+    static final List<String> DEFAULT_IGNORED_CAUSES =
+            List.of("ENDER_PEARL", "CHORUS_FRUIT", "SPECTATE", "EXIT_BED");
+
     private final YiyunAFKpond plugin;
 
-    private boolean teleportInterceptEnabled;
-    private String teleportInterceptMessage;
+    private InterceptMode teleportInterceptMode;
+    private Set<PlayerTeleportEvent.TeleportCause> ignoredTeleportCauses;
     private String teleportBypassPermission;
     private boolean enterPermissionCheckEnabled;
 
@@ -33,10 +50,28 @@ public class SecurityManager {
     }
 
     public void loadConfig() {
-        teleportInterceptEnabled = plugin.getConfig().getBoolean("security.teleport-intercept.enabled", true);
-        teleportInterceptMessage = plugin.getConfig().getString("security.teleport-intercept.message", "&#6CA6CD您不能直接传送到挂机池区域！");
+        String modeRaw = plugin.getConfig().getString("security.teleport-intercept.mode", null);
+        teleportInterceptMode = resolveInterceptMode(modeRaw,
+                plugin.getConfig().getBoolean("security.teleport-intercept.enabled", true));
+        if (modeRaw != null && !modeRaw.isBlank()
+                && !modeRaw.trim().equalsIgnoreCase(teleportInterceptMode.name())) {
+            plugin.getLogger().warning("无效的 security.teleport-intercept.mode: " + modeRaw
+                    + "，已回退为 " + teleportInterceptMode.name());
+        }
         teleportBypassPermission = plugin.getConfig().getString("security.teleport-intercept.bypass-permission", "yiyunafkpond.bypass.teleport");
         enterPermissionCheckEnabled = plugin.getConfig().getBoolean("security.enter-permission-check.enabled", false);
+
+        List<String> causeNames = plugin.getConfig().getStringList("security.teleport-intercept.ignored-causes");
+        if (causeNames.isEmpty()) causeNames = DEFAULT_IGNORED_CAUSES;
+        ignoredTeleportCauses = parseIgnoredCauses(causeNames);
+        for (String name : causeNames) {
+            if (name == null || name.isBlank()) continue;
+            try {
+                PlayerTeleportEvent.TeleportCause.valueOf(name.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                plugin.getLogger().warning("忽略无效的传送原因配置: " + name);
+            }
+        }
 
         ipLimitEnabled = plugin.getConfig().getBoolean("security.ip-limit.enabled", false);
         ipLimitMode = plugin.getConfig().getString("security.ip-limit.mode", "global");
@@ -45,24 +80,79 @@ public class SecurityManager {
         ipLimitMessage = plugin.getConfig().getString("security.ip-limit.message", "&#6CA6CD检测到同IP已有其他角色在挂机池中，已阻止进入！");
     }
 
-    public void handlePlayerTeleport(PlayerTeleportEvent event) {
-        if (!teleportInterceptEnabled) {
-            return;
+    /** 兼容旧配置：未配置 mode 时按 enabled 布尔值映射（true→ALL，false→OFF）。 */
+    static InterceptMode resolveInterceptMode(String mode, boolean legacyEnabled) {
+        if (mode != null && !mode.isBlank()) {
+            try {
+                return InterceptMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+                // 非法值由调用方警告，这里回退到 legacy 行为
+            }
         }
+        return legacyEnabled ? InterceptMode.ALL : InterceptMode.OFF;
+    }
+
+    static Set<PlayerTeleportEvent.TeleportCause> parseIgnoredCauses(List<String> names) {
+        Set<PlayerTeleportEvent.TeleportCause> causes = EnumSet.noneOf(PlayerTeleportEvent.TeleportCause.class);
+        if (names == null) return causes;
+        for (String name : names) {
+            if (name == null || name.isBlank()) continue;
+            try {
+                causes.add(PlayerTeleportEvent.TeleportCause.valueOf(name.trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException ignored) {
+                // 非法项由调用方警告
+            }
+        }
+        return causes;
+    }
+
+    public void handlePlayerTeleport(PlayerTeleportEvent event) {
+        if (teleportInterceptMode == InterceptMode.OFF) return;
+        if (ignoredTeleportCauses.contains(event.getCause())) return;
 
         Player player = event.getPlayer();
         Pond targetPool = plugin.getPondManager().getPondByLocation(event.getTo());
-        Pond sourcePool = plugin.getPondManager().getPondByLocation(event.getFrom());
-        boolean staysInSamePool = sourcePool != null && targetPool != null
-                && sourcePool.getId().equals(targetPool.getId());
+        if (targetPool == null) return;
 
-        if (targetPool != null && !staysInSamePool && !player.hasPermission(teleportBypassPermission)) {
-            event.setCancelled(true);
-            plugin.sendPlayerMessage(player, teleportInterceptMessage);
-            plugin.sendPlayerMessage(player, plugin.getLanguageManager().getMessage("player.teleport-intercept"));
-        } else if (targetPool != null && !staysInSamePool && player.hasPermission(teleportBypassPermission)) {
+        Pond sourcePool = plugin.getPondManager().getPondByLocation(event.getFrom());
+        boolean staysInSamePool = sourcePool != null && targetPool.getId().equals(sourcePool.getId());
+        if (staysInSamePool) return;
+
+        if (player.hasPermission(teleportBypassPermission)) {
             plugin.sendPlayerMessage(player, "&#87CEEB您已绕过传送限制，传送到挂机池区域");
+            return;
         }
+
+        switch (teleportInterceptMode) {
+            // 无权限玩家的传送会被 PlayerListener 的进入权限/IP 检查取消并提示；
+            // 有权限的玩家传送落地后正常开始挂机（真实位置校验兜底），这里无需额外处理。
+            case RESTRICTED -> { }
+            case REDIRECT -> {
+                Location entry = resolveTeleportEntry(targetPool);
+                if (entry != null) {
+                    event.setTo(entry);
+                    plugin.sendPlayerMessage(player,
+                            plugin.getLanguageManager().getMessage("player.teleport-redirect"));
+                } else {
+                    event.setCancelled(true);
+                    plugin.sendPlayerMessage(player, getTeleportInterceptMessage());
+                }
+            }
+            default -> {
+                event.setCancelled(true);
+                plugin.sendPlayerMessage(player, getTeleportInterceptMessage());
+            }
+        }
+    }
+
+    /** redirect 模式的落点：优先池配置的 teleport-entry-point，世界失效时重新绑定池世界。 */
+    private Location resolveTeleportEntry(Pond pond) {
+        Location entry = pond.getTeleportEntryPoint();
+        if (entry == null) return null;
+        if (pond.getWorld() != null && !pond.getWorld().equals(entry.getWorld())) {
+            entry.setWorld(pond.getWorld());
+        }
+        return entry.getWorld() == null ? null : entry;
     }
 
     public boolean canPlayerEnterPool(Player player, Pond pond) {
@@ -230,12 +320,16 @@ public class SecurityManager {
         loadConfig();
     }
 
+    public InterceptMode getTeleportInterceptMode() {
+        return teleportInterceptMode;
+    }
+
     public boolean isTeleportInterceptEnabled() {
-        return teleportInterceptEnabled;
+        return teleportInterceptMode != InterceptMode.OFF;
     }
 
     public String getTeleportInterceptMessage() {
-        return teleportInterceptMessage;
+        return plugin.getLanguageManager().getMessage("player.teleport-intercept");
     }
 
     public String getTeleportBypassPermission() {

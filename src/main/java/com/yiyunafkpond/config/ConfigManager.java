@@ -1,6 +1,7 @@
 package com.yiyunafkpond.config;
 
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.pond.PondManager;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -9,9 +10,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.*;
 import java.nio.file.ClosedWatchServiceException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ConfigManager {
+    private static final String PONDS_FILE_NAME = "ponds.yml";
+    private static final String MESSAGES_FILE_NAME = "messages.yml";
+
     private final YiyunAFKpond plugin;
     private FileConfiguration config;
     private File configFile;
@@ -20,8 +26,8 @@ public class ConfigManager {
     private WatchService watchService;
     private AtomicBoolean isWatching = new AtomicBoolean(false);
     private Thread watchThread;
-    private volatile long lastReloadTime = 0;
-    private static final long RELOAD_COOLDOWN = 1000; // 重载冷却时间（毫秒）
+    private final Map<String, Long> lastReloadTimes = new ConcurrentHashMap<>();
+    private static final long RELOAD_COOLDOWN = 1000; // 单个文件的重载冷却时间（毫秒）
     
     public ConfigManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
@@ -192,30 +198,9 @@ public class ConfigManager {
                 WatchEvent<Path> ev = (WatchEvent<Path>) event;
                 Path fileName = ev.context();
                 
-                // 检查是否是配置文件
-                if (fileName.toString().equals(configFile.getName())) {
-                    // 检查冷却时间，避免短时间内多次重载
-                    long currentTime = System.currentTimeMillis();
-                    if (currentTime - lastReloadTime < RELOAD_COOLDOWN) {
-                        continue;
-                    }
-                    lastReloadTime = currentTime;
-                    
-                    try {
-                        Thread.sleep(100);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                    
-                    if (plugin.isDebugMode()) {
-                        plugin.getLogger().info("检测到配置文件变化，正在重载...");
-                    }
-                    
-                    plugin.getSchedulerManager().getAdapter().runSync(() -> {
-                        reloadConfig();
-                        plugin.onConfigReloaded();
-                    });
+                // 检查是否是受监听的配置文件（config.yml / ponds.yml / messages.yml）
+                if (isWatchedConfigFile(fileName.toString())) {
+                    handleWatchedFileChange(fileName.toString());
                 }
             }
             
@@ -228,5 +213,66 @@ public class ConfigManager {
         }
         
         isWatching.set(false);
+    }
+
+    private boolean isWatchedConfigFile(String fileName) {
+        return configFile.getName().equals(fileName)
+                || PONDS_FILE_NAME.equals(fileName)
+                || MESSAGES_FILE_NAME.equals(fileName);
+    }
+
+    /** 处理受监听配置文件的变化：冷却去重后回到主线程执行对应重载。 */
+    private void handleWatchedFileChange(String fileName) {
+        // 每个文件独立冷却，避免短时间内多次重载
+        long currentTime = System.currentTimeMillis();
+        Long lastTime = lastReloadTimes.get(fileName);
+        if (lastTime != null && currentTime - lastTime < RELOAD_COOLDOWN) {
+            return;
+        }
+        lastReloadTimes.put(fileName, currentTime);
+
+        // 等待编辑器/插件完成写入
+        try {
+            Thread.sleep(100);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        if (plugin.isDebugMode()) {
+            plugin.getLogger().info("检测到配置文件变化，正在重载: " + fileName);
+        }
+
+        try {
+            plugin.getSchedulerManager().getAdapter().runSync(() -> {
+                if (!plugin.isEnabled()) return;
+
+                if (PONDS_FILE_NAME.equals(fileName)) {
+                    reloadPondsFromWatcher();
+                } else if (MESSAGES_FILE_NAME.equals(fileName)) {
+                    plugin.getLanguageManager().reload();
+                } else {
+                    reloadConfig();
+                    plugin.onConfigReloaded();
+                }
+            });
+        } catch (IllegalStateException e) {
+            // 插件正在关闭、调度器不再接受任务时忽略本次重载
+            plugin.debug("调度器不可用，跳过 " + fileName + " 的热重载: " + e.getMessage());
+        }
+    }
+
+    private void reloadPondsFromWatcher() {
+        PondManager pondManager = plugin.getPondManager();
+        if (pondManager == null) return;
+
+        // 插件自身保存 ponds.yml 后文件内容与内存快照一致，直接跳过
+        if (!pondManager.isPondsFileModifiedOnDisk()) {
+            plugin.debug("ponds.yml 内容与内存快照一致（插件自身保存触发），跳过热重载");
+            return;
+        }
+
+        plugin.getLogger().info("检测到 ponds.yml 被外部修改，正在热重载挂机池...");
+        pondManager.reloadPondsFromDisk();
+        plugin.getLogger().info("ponds.yml 热重载完成!");
     }
 }

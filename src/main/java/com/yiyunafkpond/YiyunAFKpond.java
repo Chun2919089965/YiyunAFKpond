@@ -203,6 +203,7 @@ public class YiyunAFKpond extends JavaPlugin {
     public AuditLogger getAuditLogger() { return auditLogger; }
     public LanguageManager getLanguageManager() { return languageManager; }
     public YiyunAFKpondAPI getApi() { return api; }
+    public PlayerListener getPlayerListener() { return playerListener; }
 
     @Deprecated
     public static YiyunAFKpondAPI getAPI() {

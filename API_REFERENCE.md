@@ -2,7 +2,7 @@
 
 # 📡 YiyunAFKpond Developer API
 
-**版本 1.0.6** · 面向第三方插件开发者的完整接口文档
+**版本 1.0.8** · 面向第三方插件开发者的完整接口文档
 
 ---
 
@@ -23,7 +23,7 @@
 <dependency>
     <groupId>com.github.Chun2919089965</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.0.6</version>
+    <version>1.0.8</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -36,7 +36,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.0.6")
+    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.0.8")
 }
 ```
 
@@ -48,7 +48,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.0.6'
+    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.0.8'
 }
 ```
 
@@ -57,7 +57,7 @@ dependencies {
 将插件 JAR 安装到本地 Maven 仓库：
 
 ```bash
-mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.0.6 -Dpackaging=jar
+mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.0.8 -Dpackaging=jar
 ```
 
 然后在项目中引用：
@@ -66,7 +66,7 @@ mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -Dar
 <dependency>
     <groupId>com.yiyunafkpond</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.0.6</version>
+    <version>1.0.8</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -240,13 +240,13 @@ if (pond != null) {
     pond.setMoneyInterval(15);
     getLogger().info("活动池创建成功！");
 } else {
-    getLogger().warning("创建失败：ID 已存在或世界不存在");
+    getLogger().warning("创建失败：ID 不合法、ID 已存在或世界不存在");
 }
 ```
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `id` | `String` | 池唯一标识（字母、数字、下划线） |
+| `id` | `String` | 池唯一标识（小写字母、数字、下划线、连字符，1-64 字符） |
 | `name` | `String` | 池显示名称 |
 | `worldName` | `String` | 世界名称 |
 | `minX, minY, minZ` | `double` | 区域最小坐标 |

@@ -85,13 +85,13 @@ public class PlayerListener implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
-        
-        PlayerData playerData = plugin.getDataManager().getPlayerData(uuid);
-        
+
+        // 只读已加载数据；removePlayerData 会在末尾统一保存，这里不重复写盘
+        PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(uuid);
+
         String currentPondId = null;
         if (playerData != null) {
             currentPondId = playerData.getCurrentPondId();
-            plugin.getDataManager().savePlayerData(playerData);
         }
         
         plugin.getUiManager().onPlayerQuit(player);
@@ -142,9 +142,11 @@ public class PlayerListener implements Listener {
 
         if (event.isCancelled()) return;
 
-        if (!hasBlockPositionChanged(from, to)) return;
+        // redirect 拦截模式会改写目的地，必须重新读取事件的目标位置
+        Location effectiveTo = event.getTo();
+        if (!hasBlockPositionChanged(from, effectiveTo)) return;
 
-        SyncResult result = syncPlayerPondState(player, to, !internalTeleport, event, true);
+        SyncResult result = syncPlayerPondState(player, effectiveTo, !internalTeleport, event, true);
         if (result.isDenied() || event.isCancelled()) return;
 
         // 在传送完成后使用玩家实体调度器复核，兼容 Folia 并防御其他插件后续取消事件。
@@ -479,5 +481,17 @@ public class PlayerListener implements Listener {
         if (expected == null || !Objects.equals(expected.getWorld(), to.getWorld())) return false;
         if (expected.distanceSquared(to) > 1.0E-6) return false;
         return internalTeleportTargets.remove(uuid, expected);
+    }
+
+    /** 登记一次插件自身发起的传送（如 /yafk tp），使其免于传送拦截与拦截提示。 */
+    public void markInternalTeleport(Player player, Location target) {
+        if (target == null) return;
+        internalTeleportTargets.put(player.getUniqueId(), target.clone());
+    }
+
+    /** 清理已登记的内部传送标记；传送事件消费失败时由调用方兜底移除。 */
+    public void clearInternalTeleport(Player player, Location target) {
+        if (target == null) return;
+        internalTeleportTargets.remove(player.getUniqueId(), target);
     }
 }

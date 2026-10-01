@@ -42,8 +42,16 @@ public class TpCommand implements SubCommand {
                 plugin.sendPlayerMessage(player, "&#6CA6CD该挂机池的世界已卸载，无法传送！");
                 return true;
             }
-            player.teleportAsync(center).thenAccept(success -> {
-                if (success) {
+            // 登记为插件内部传送，避免被自身的传送拦截取消
+            var playerListener = plugin.getPlayerListener();
+            if (playerListener != null) {
+                playerListener.markInternalTeleport(player, center);
+            }
+            player.teleportAsync(center).whenComplete((success, error) -> {
+                if (playerListener != null) {
+                    playerListener.clearInternalTeleport(player, center);
+                }
+                if (error == null && Boolean.TRUE.equals(success)) {
                     plugin.sendPlayerMessage(player, "&#87CEEB已传送到挂机池：&#B0E0E6" + pond.getName());
                 } else {
                     plugin.sendPlayerMessage(player, "&#6CA6CD传送失败！");

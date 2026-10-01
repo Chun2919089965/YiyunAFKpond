@@ -81,7 +81,13 @@ ponds:
     # ===== 权限设置 =====
     requiredPermission: null   # 进入权限 (null=无需权限)
     # 例如: requiredPermission: "yiyunafkpond.pool.vip"
-    
+
+    # ===== 传送入口点 =====
+    # 仅当 config.yml 的 security.teleport-intercept.mode 为 redirect 时生效：
+    # 传送到此池的玩家会被改道到这里（通常是池门口），再步行进入。
+    # 未配置时 redirect 模式对个池回退为取消传送。
+    # teleport-entry-point: { x: 5, y: 65, z: 5 }
+
     # ===== 自定义命令奖励 =====
     # 每次奖励周期到达时，对池内每个玩家执行以下命令
     # 可用占位符: {player} - 玩家名, {uuid} - 玩家UUID, {pool_id} - 池ID, {pool_name} - 池名称

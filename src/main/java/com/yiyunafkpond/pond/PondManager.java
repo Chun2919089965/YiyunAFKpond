@@ -23,7 +23,10 @@ import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -33,18 +36,21 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 
 
 public class PondManager {
     private static final LegacyComponentSerializer LEGACY_AMPERSAND =
             LegacyComponentSerializer.builder().character('&').hexColors().build();
+    /** 池 ID 统一小写字母/数字/下划线/连字符，最长 64：保证占位符解析与数据库列安全。 */
+    private static final Pattern POND_ID_PATTERN = Pattern.compile("[a-z0-9_-]{1,64}");
     private final YiyunAFKpond plugin;
     private final Map<String, Pond> ponds;
     private final Map<String, List<Pond>> pondsByWorld;
     private final Map<String, Set<UUID>> playersByPool = new ConcurrentHashMap<>();
     private final File pondsFile;
-    private FileConfiguration pondsConfig;
+    private volatile FileConfiguration pondsConfig;
     
     public PondManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
@@ -274,7 +280,14 @@ public class PondManager {
             
             // 加载权限相关属性
             pond.setRequiredPermission(pondSection.getString("requiredPermission", null));
-            
+
+            // 加载传送入口点（redirect 拦截模式的落点，未配置则保持 null）
+            ConfigurationSection entrySection = pondSection.getConfigurationSection("teleport-entry-point");
+            if (entrySection != null) {
+                pond.setTeleportEntryPoint(new Location(world,
+                        entrySection.getDouble("x"), entrySection.getDouble("y"), entrySection.getDouble("z")));
+            }
+
             // 加载消息相关属性
             pond.setEnterMessage(pondSection.getString("enterMessage", pond.getEnterMessage()));
             pond.setLeaveMessage(pondSection.getString("leaveMessage", pond.getLeaveMessage()));
@@ -325,11 +338,11 @@ public class PondManager {
                 savePondToConfig(pond, pondsSection);
             }
             
-            // 保存到文件
-            tempConfig.save(pondsFile);
-            
-            // 保存成功后，更新内存中的配置
+            // 先更新内存快照再落盘：热重载监听据此识别并忽略插件自身的保存
             this.pondsConfig = tempConfig;
+
+            // 写入临时文件后原子替换，避免写入途中崩溃损坏 ponds.yml
+            savePondsFileAtomically(tempConfig);
             
             // 只在调试模式下输出保存信息，减少控制台开销
             if (plugin.isDebugMode()) {
@@ -339,6 +352,38 @@ public class PondManager {
             plugin.getLogger().log(java.util.logging.Level.SEVERE, "无法保存 ponds.yml 文件", e);
         } catch (Exception e) {
             plugin.getLogger().log(java.util.logging.Level.SEVERE, "保存挂机池时发生异常", e);
+        }
+    }
+
+    private void savePondsFileAtomically(FileConfiguration config) throws IOException {
+        Path target = pondsFile.toPath();
+        Path temporary = target.resolveSibling(pondsFile.getName() + ".tmp");
+        config.save(temporary.toFile());
+        try {
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /**
+     * 热重载用：判断磁盘上的 ponds.yml 是否与内存快照不一致。
+     * 插件自身保存后文件内容与快照一致，据此跳过自写触发的监听事件。
+     */
+    public boolean isPondsFileModifiedOnDisk() {
+        FileConfiguration onDisk = YamlConfiguration.loadConfiguration(pondsFile);
+        return !onDisk.saveToString().equals(pondsConfig.saveToString());
+    }
+
+    /** 热重载 ponds.yml：停奖励任务 → 重载池 → 重建玩家追踪 → 重启奖励任务。 */
+    public void reloadPondsFromDisk() {
+        if (plugin.getRewardManager() != null) {
+            plugin.getRewardManager().stopAllRewardTasks();
+        }
+        loadPonds();
+        plugin.rescanPlayersInPonds();
+        if (plugin.getRewardManager() != null) {
+            plugin.getRewardManager().startAllRewardTasks();
         }
     }
     
@@ -387,7 +432,6 @@ public class PondManager {
         pondSection.set("moneyInterval", pond.getMoneyInterval());
         pondSection.set("moneyMaxDaily", pond.getMoneyMaxDaily());
         pondSection.set("moneyRate", pond.getMoneyRate());
-        pondSection.set("moneyRewardMessage", pond.getMoneyRewardMessage());
         pondSection.set("moneyLimitMessage", pond.getMoneyLimitMessage());
         
         // 保存点券相关属性
@@ -409,6 +453,15 @@ public class PondManager {
         
         // 保存权限相关属性
         pondSection.set("requiredPermission", pond.getRequiredPermission());
+
+        // 保存传送入口点
+        Location entryPoint = pond.getTeleportEntryPoint();
+        if (entryPoint != null) {
+            ConfigurationSection entrySection = pondSection.createSection("teleport-entry-point");
+            entrySection.set("x", entryPoint.getX());
+            entrySection.set("y", entryPoint.getY());
+            entrySection.set("z", entryPoint.getZ());
+        }
         
         // 保存消息相关属性
         pondSection.set("enterMessage", pond.getEnterMessage());
@@ -609,8 +662,17 @@ public class PondManager {
         }
     }
     
+    /** 池 ID 只允许小写字母、数字、下划线和连字符（1-64 字符）。 */
+    public static boolean isValidPondId(String id) {
+        return id != null && POND_ID_PATTERN.matcher(id).matches();
+    }
+
     // 创建池
     public Pond createPond(String id, String name, World world, Location minPoint, Location maxPoint) {
+        if (!isValidPondId(id)) {
+            return null; // 池 ID 不合法
+        }
+
         if (ponds.containsKey(id)) {
             return null; // 池已存在
         }
@@ -650,6 +712,10 @@ public class PondManager {
     public Pond createPond(String id, String name, String worldName, 
                           double minX, double minY, double minZ,
                           double maxX, double maxY, double maxZ) {
+        if (!isValidPondId(id)) {
+            return null; // 池 ID 不合法
+        }
+
         if (ponds.containsKey(id)) {
             return null; // 池已存在
         }
@@ -777,10 +843,9 @@ public class PondManager {
         playersByPool.clear();
     }
 
-    public int getPlayerCountInPond(String pondId) {
+    /** 当前被追踪在指定池中的玩家数；玩家退出时会被移出集合，无需逐个解析 Player。 */
+    public int getTrackedPlayerCount(String pondId) {
         Set<UUID> uuids = playersByPool.get(pondId);
-        if (uuids == null) return 0;
-        uuids.removeIf(uuid -> plugin.getServer().getPlayer(uuid) == null);
-        return uuids.size();
+        return uuids == null ? 0 : uuids.size();
     }
 }

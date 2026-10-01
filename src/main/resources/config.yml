@@ -100,8 +100,20 @@ security:
     # 开启后，无 requiredPermission 的池需要 yiyunafkpond.pool.<池ID> 或 pool.*
     enabled: false
   teleport-intercept:
-    enabled: true      # 是否拦截传送到挂机池区域
-    message: "&#6CA6CD不能直接传送到挂机池区域！"
+    # 传送拦截模式（从池外传送到池内时生效，同池内传送不受影响）:
+    #   all        - 拦截所有传送进池的传送（含 /tpa /home /warp 等，原 enabled: true 行为）
+    #   restricted - 只拦截没有该池进入权限的传送；有权限的玩家传送落地后正常开始挂机（推荐）
+    #   redirect   - 不取消传送，改为落到该池的 teleport-entry-point 入口点；
+    #                未配置入口点的池回退为取消传送
+    #   off        - 不拦截（原 enabled: false 行为）
+    # 旧配置 enabled: true/false 仍兼容（分别映射为 all/off）
+    mode: restricted
+    # 放行的传送原因（这些原因触发的传送不会被拦截）
+    ignored-causes:
+      - ENDER_PEARL    # 末影珍珠
+      - CHORUS_FRUIT   # 紫颂果
+      - SPECTATE       # 旁观模式切换
+      - EXIT_BED       # 下床
   ip-limit:
     enabled: false     # 是否启用IP限制 (防止小号挂机)
     mode: global       # 限制模式: global(全局限制) / per-pool(仅限制同一池)

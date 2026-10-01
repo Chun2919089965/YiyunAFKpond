@@ -217,7 +217,7 @@ public class UIManager {
     }
 
     private String buildActionBarMessage(Pond pond, PlayerData playerData) {
-        int onlinePlayers = plugin.getPondManager().getPlayersInPond(pond).size();
+        int onlinePlayers = plugin.getPondManager().getTrackedPlayerCount(pond.getId());
 
         return ColorUtil.replacePlaceholders(actionBarFormat,
                 "{pool_name}", pond.getName(),

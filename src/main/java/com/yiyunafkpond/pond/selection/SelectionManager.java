@@ -13,7 +13,6 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class SelectionManager {
     private final YiyunAFKpond plugin;
+    // Folia 下不同玩家的交互事件运行在不同区域线程，必须使用并发容器
     private final Map<UUID, PondSelection> playerSelections;
     private final Material selectionToolMaterial = Material.BLAZE_ROD;
     private final String selectionToolName = "&#87CEEB[挂机池] 选区工具";
@@ -48,7 +48,7 @@ public class SelectionManager {
 
     public SelectionManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
-        this.playerSelections = new HashMap<>();
+        this.playerSelections = new ConcurrentHashMap<>();
         this.expectedDisplayName = ColorUtil.parseToComponent(selectionToolName);
         this.expectedLore = new ArrayList<>();
         for (String line : selectionToolLore) {

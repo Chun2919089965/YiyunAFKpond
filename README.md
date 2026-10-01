@@ -18,7 +18,7 @@
 | Folia 支持 | ❌          | ✅ **原生 Folia 兼容**（FoliaLib 适配）               |
 | 家具/载具兼容 | 易漏判玩家状态    | ✅ **骑乘事件 + 周期自愈**，兼容 CraftEngine 家具座椅         |
 | 防作弊      | 基础         | 🛡️ **传送拦截 + 权限隔离 + 审计日志**                   |
-| 配置热重载    | 需手动 reload | 🔥 **文件监听自动热重载**                             |
+| 配置热重载    | 需手动 reload | 🔥 **config / ponds / messages 三文件监听自动热重载**        |
 
 **这些设计选择背后，是对服务器性能的极致追求：**
 
@@ -28,7 +28,7 @@
 - 🎯 **O(1) 区域检测** → 按世界分组 + 缓存，玩家位置检测从 O(n) 遍历降至 O(1)
 - 💽 **批量异步保存** → 双缓冲队列减少大量磁盘写入，告别 I/O 阻塞
 - 🎨 **统一 UI 调度** → 脏标记机制单线程批量更新，N 个玩家只需 1 个定时器
-- ⚡ **毫秒级热重载** → 文件监听实时响应，零停机更新配置
+- ⚡ **毫秒级热重载** → config.yml / ponds.yml / messages.yml 文件监听实时响应，零停机更新配置
 
 ***
 
@@ -67,16 +67,17 @@
 
 ### 🛡️ 安全与防作弊
 
-- **传送拦截** —— 阻止玩家从池外传送进入挂机池区域，同池内安全下座不受影响（可绕过权限）
-- **权限隔离** —— 无权限玩家无法进入受限池
+- **传送拦截（四种模式）** —— `restricted`（默认）：只拦无进池权限的传送，有权限玩家传送落地即正常挂机；`all`：拦截所有传送到池内的传送；`redirect`：不取消传送，改落到池的传送入口点（`teleport-entry-point`），玩家走最后一步；`off`：关闭。末影珍珠、紫颂果等物理型传送默认放行（可配 `ignored-causes`），同池内传送与下座不受任何影响
+- **权限隔离** —— 无权限玩家无法进入受限池（含传送进入）
 - **坐席安全** —— 通过家具或载具进入受限池时同样执行权限与同 IP 限制
 - **审计日志** —— 所有管理操作自动记录到 `audit.log`
+- **奖励兜底** —— 每个奖励周期都会重新校验玩家真实坐标、进池权限与 IP，任何状态残留都不会泄漏奖励
 
 ### 🔧 开发者友好
 
 - **完整 API** —— `YiyunAFKpondAPI` 提供池管理、玩家状态、数据查询等 30+ 接口
 - **PlaceholderAPI** —— 玩家占位符 + 动态池属性占位符，灵活对接全服 UI
-- **配置热重载** —— 修改配置文件自动生效，无需手动 reload
+- **配置热重载** —— config.yml / ponds.yml / messages.yml 修改后自动生效，无需手动 reload（插件自身保存 ponds.yml 不会触发重载）
 
 ***
 
@@ -110,6 +111,8 @@
 右键点击对角                  ← 设定终点
 /yafk create vip_pool VIP挂机池  ← 创建完成！
 ```
+
+> 池 ID 只能使用**小写字母、数字、下划线和连字符**（最长 64 字符）。
 
 ***
 
@@ -203,6 +206,7 @@
 | 属性 | 说明 | 示例 |
 |------|------|------|
 | `requiredPermission` | 进入权限（null 为无限制） | `/yafk set pool1 requiredPermission yiyunafkpond.pool.vip` |
+| `tpEntryPoint` | redirect 模式的传送入口点（null 清除） | `/yafk set pool1 tpEntryPoint 100 65 200` |
 | `enabled` | 是否启用 | `/yafk set pool1 enabled true` |
 | `enterMessage` | 进入消息 | `/yafk set pool1 enterMessage &a欢迎!` |
 | `leaveMessage` | 离开消息 | `/yafk set pool1 leaveMessage &c再见!` |
@@ -259,7 +263,7 @@
 | `%yap_pond_vip-pool_online%`     | 指定池在线人数 |
 | `%yap_pond_vip-pool_xp-rate%`    | 指定池经验倍率 |
 
-> 将 `current` 替换为具体池 ID 即可查询任意池，如 `%yap_pond_vip-pool_name%`
+> 将 `current` 替换为具体池 ID 即可查询任意池，如 `%yap_pond_vip-pool_name%`。池 ID 可以包含下划线，变量会按最后一个下划线拆分出属性名。
 
 ***
 
@@ -310,7 +314,12 @@ security:
   enter-permission-check:
     enabled: false             # false 时仅检查池自身 requiredPermission
   teleport-intercept:
-    enabled: true
+    mode: restricted           # all / restricted / redirect / off
+    ignored-causes:            # 放行的传送原因
+      - ENDER_PEARL
+      - CHORUS_FRUIT
+      - SPECTATE
+      - EXIT_BED
 ```
 
 
@@ -381,7 +390,7 @@ ponds:
 - Hex 颜色码：`&#87CEEB`、`&#B0E0E6`
 - MiniMessage 标签：`<gradient:#87CEEB:#B0E0E6>渐变文字</gradient>`
 
-所有玩家可见消息均可自定义，包括进入/离开提示、奖励通知、上限提醒等。
+messages.yml 只包含实际生效的通用玩家消息（无权限、传送拦截、服务器每日总上限、物品奖励提示）；进入/离开提示和各类奖励/上限消息按池配置在 ponds.yml 中。管理命令与统计输出的文本目前内置于插件中。
 
 
 ***

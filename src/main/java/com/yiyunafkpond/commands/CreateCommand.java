@@ -2,6 +2,7 @@ package com.yiyunafkpond.commands;
 
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.Pond;
+import com.yiyunafkpond.pond.PondManager;
 import com.yiyunafkpond.pond.selection.PondSelection;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -34,9 +35,9 @@ public class CreateCommand implements SubCommand {
         }
         
         String poolId = args[1].toLowerCase();
-        
-        if (poolId.isEmpty() || poolId.contains("../") || poolId.contains("./") || poolId.contains(":") || poolId.contains("\\")) {
-            plugin.sendPlayerMessage(player, "&#6CA6CD无效的池ID！");
+
+        if (!PondManager.isValidPondId(poolId)) {
+            plugin.sendPlayerMessage(player, "&#6CA6CD无效的池ID！只能使用小写字母、数字、下划线和连字符，最长 64 个字符。");
             return true;
         }
         

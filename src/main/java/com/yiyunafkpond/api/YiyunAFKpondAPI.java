@@ -93,7 +93,7 @@ public final class YiyunAFKpondAPI {
     }
 
     public int getPlayerCountInPond(String pondId) {
-        return getPlayersInPond(pondId).size();
+        return plugin.getPondManager().getTrackedPlayerCount(pondId);
     }
 
     // ==================== 玩家状态查询 ====================
