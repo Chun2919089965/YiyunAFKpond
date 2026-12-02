@@ -1,6 +1,7 @@
 package com.yiyunafkpond.reward.item;
 
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.config.LanguageManager;
 import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import net.kyori.adventure.text.Component;
@@ -11,17 +12,18 @@ import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 
 public final class ItemRewardService {
     private final YiyunAFKpond plugin;
     private final Random random;
 
     public ItemRewardService(YiyunAFKpond plugin) {
-        this(plugin, new Random());
+        this(plugin, null);
     }
 
     ItemRewardService(YiyunAFKpond plugin, Random random) {
@@ -29,79 +31,97 @@ public final class ItemRewardService {
         this.random = random;
     }
 
-    public boolean processScheduledRolls(Player player, PlayerData data, Pond pond) {
+    private Random random() {
+        return random != null ? random : ThreadLocalRandom.current();
+    }
+
+    /** 抽取结果，供 /yafk item test 反馈给管理员。 */
+    public record Result(boolean granted, String itemName, int amount, String reason) {
+    }
+
+    /**
+     * 按池配置进行一轮抽取。必须在玩家所在线程调用。
+     *
+     * @param granted 输出：成功发放的奖励提示，会和其他奖励合并成一行显示
+     * @return 是否至少发放了一次
+     */
+    public boolean processScheduledRolls(Player player, PlayerData data, Pond pond, List<Component> granted) {
         if (!player.hasPermission("yiyunafkpond.reward.item")) return false;
         ItemRewardSettings settings = pond.getItemRewardSettings();
         int successful = 0;
         for (int roll = 0; roll < settings.getRolls(); roll++) {
             int maxDaily = settings.getMaxSuccessfulRollsDaily();
             if (maxDaily > 0 && data.getDailyItemRollsByPool(pond.getId()) >= maxDaily) {
-                if (successful == 0) sendLimitMessage(player, pond);
+                if (successful == 0) notifyLimit(player, "limit.items", pond, null, 0);
                 break;
             }
-            if (random.nextDouble() * 100.0 >= settings.getChance()) continue;
-            if (grantSelectedReward(player, pond, settings)) {
+            if (random().nextDouble() * 100.0 >= settings.getChance()) continue;
+            Result result = grantSelectedReward(player, pond, settings);
+            if (result.granted()) {
                 data.addTodayItemRoll(pond.getId());
                 successful++;
+                granted.add(plugin.getLanguageManager().component("reward.item",
+                        "item", LanguageManager.escape(result.itemName()), "amount", result.amount(),
+                        "pool_name", pond.getName()));
             }
         }
         return successful > 0;
     }
 
-    public boolean grantTestReward(Player player, Pond pond) {
-        if (!player.hasPermission("yiyunafkpond.reward.item")) return false;
+    /** 兼容旧签名。 */
+    public boolean processScheduledRolls(Player player, PlayerData data, Pond pond) {
+        List<Component> granted = new ArrayList<>();
+        boolean any = processScheduledRolls(player, data, pond, granted);
+        if (!granted.isEmpty()) plugin.getUiManager().notifyRewards(player, granted);
+        return any;
+    }
+
+    /** 管理员测试：忽略概率和每日次数，直接抽一次。 */
+    public Result grantTestReward(Player player, Pond pond) {
+        if (!player.hasPermission("yiyunafkpond.reward.item")) {
+            return new Result(false, null, 0, "no-permission");
+        }
         return grantSelectedReward(player, pond, pond.getItemRewardSettings());
     }
 
-    private boolean grantSelectedReward(Player player, Pond pond, ItemRewardSettings settings) {
+    private Result grantSelectedReward(Player player, Pond pond, ItemRewardSettings settings) {
         List<ItemRewardEntry> entries = List.copyOf(settings.getEntries());
         ItemRewardEntry entry = WeightedPicker.pick(entries, ItemRewardEntry::isEnabled,
-                ItemRewardEntry::getWeight, random);
-        if (entry == null) return false;
+                ItemRewardEntry::getWeight, random());
+        if (entry == null) return new Result(false, null, 0, "empty");
 
         int amount = entry.getMinAmount();
         if (entry.getMaxAmount() > entry.getMinAmount()) {
-            amount += random.nextInt(entry.getMaxAmount() - entry.getMinAmount() + 1);
+            amount += random().nextInt(entry.getMaxAmount() - entry.getMinAmount() + 1);
         }
 
         ItemStack template = entry.getTemplate();
+        String itemName = getDisplayName(template);
         PlayerInventory inventory = player.getInventory();
         if (settings.getOverflowPolicy() == ItemRewardSettings.OverflowPolicy.SKIP
                 && !canFit(inventory, template, amount)) {
-            sendMessage(player, "player.item-inventory-full", pond, entry, template, amount);
-            return false;
+            notifyLimit(player, "reward.inventory-full", pond, itemName, amount);
+            return new Result(false, itemName, amount, "inventory-full");
         }
 
         for (ItemStack stack : splitStacks(template, amount)) {
             Map<Integer, ItemStack> leftovers = inventory.addItem(stack);
             for (ItemStack leftover : leftovers.values()) {
-                // SKIP capacity is prechecked; this guard prevents loss if another plugin mutates the inventory.
+                // skip 模式已预先检查空间；这里兜底防止其他插件同时改动背包导致物品丢失
                 player.getWorld().dropItemNaturally(player.getLocation(), leftover);
             }
         }
-        sendMessage(player, "player.item-reward", pond, entry, template, amount);
-        return true;
+        return new Result(true, itemName, amount, null);
     }
 
-    private void sendLimitMessage(Player player, Pond pond) {
-        plugin.sendPlayerMessage(player, plugin.getLanguageManager().getMessage("player.item-limit", Map.of(
-                "pool_name", pond.getName(),
-                "pool_id", pond.getId()
-        )));
+    private void notifyLimit(Player player, String key, Pond pond, String itemName, int amount) {
+        plugin.getUiManager().notify(player, plugin.getConfigManager().getSettings().limitChannel,
+                plugin.getLanguageManager().component(key,
+                        "pool_name", pond.getName(), "pool_id", pond.getId(),
+                        "item", LanguageManager.escape(itemName == null ? "" : itemName), "amount", amount));
     }
 
-    private void sendMessage(Player player, String path, Pond pond, ItemRewardEntry entry,
-                             ItemStack item, int amount) {
-        Map<String, String> placeholders = new HashMap<>();
-        placeholders.put("pool_name", pond.getName());
-        placeholders.put("pool_id", pond.getId());
-        placeholders.put("reward_id", entry.getId());
-        placeholders.put("item_name", getDisplayName(item));
-        placeholders.put("amount", String.valueOf(amount));
-        plugin.sendPlayerMessage(player, plugin.getLanguageManager().getMessage(path, placeholders));
-    }
-
-    private String getDisplayName(ItemStack item) {
+    public static String getDisplayName(ItemStack item) {
         ItemMeta meta = item.getItemMeta();
         if (meta != null && meta.hasDisplayName()) {
             Component displayName = meta.displayName();
@@ -109,7 +129,7 @@ public final class ItemRewardService {
                 return PlainTextComponentSerializer.plainText().serialize(displayName);
             }
         }
-        return item.getType().name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+        return item.getType().name().toLowerCase(Locale.ROOT).replace('_', ' ');
     }
 
     static List<ItemStack> splitStacks(ItemStack template, int amount) {

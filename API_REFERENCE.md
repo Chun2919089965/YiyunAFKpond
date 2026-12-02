@@ -2,7 +2,7 @@
 
 # 📡 YiyunAFKpond Developer API
 
-**版本 1.0.8** · 面向第三方插件开发者的完整接口文档
+**版本 1.1.0** · 面向第三方插件开发者的完整接口文档
 
 ---
 
@@ -23,7 +23,7 @@
 <dependency>
     <groupId>com.github.Chun2919089965</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.0.8</version>
+    <version>1.1.0</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -36,7 +36,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.0.8")
+    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.1.0")
 }
 ```
 
@@ -48,7 +48,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.0.8'
+    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.1.0'
 }
 ```
 
@@ -57,7 +57,7 @@ dependencies {
 将插件 JAR 安装到本地 Maven 仓库：
 
 ```bash
-mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.0.8 -Dpackaging=jar
+mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.1.0 -Dpackaging=jar
 ```
 
 然后在项目中引用：
@@ -66,7 +66,7 @@ mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -Dar
 <dependency>
     <groupId>com.yiyunafkpond</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.0.8</version>
+    <version>1.1.0</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -528,6 +528,16 @@ api.resetPlayerDailyData(player);
 
 ---
 
+### ⏱️ 奖励倒计时（1.1.0 新增）
+
+```java
+long seconds = api.getSecondsUntilNextReward(player); // 不在挂机池中返回 -1
+```
+
+1.1.0 起奖励按"玩家在池内连续待满间隔"发放，每个玩家各自计时。该方法返回距离最近一次奖励（经验、金币、点券、物品、命令中最早的一项）还需多少秒。
+
+---
+
 ### 🌐 全局查询
 
 | 方法 | 返回类型 | 说明 |
@@ -738,10 +748,22 @@ public void showPlayerEarnings(Player player) {
 
 ---
 
+## 🔄 1.1.0 兼容性说明
+
+- 所有 1.0.x 的 API 方法签名保持不变，已编译的扩展插件无需重新编译。
+- `Pond#getEnterMessage()` 等文字方法返回**实际生效的文字**：池里单独设置过的优先，否则返回 messages.yml 中的默认文字；对应的 setter 传入 `null` 表示恢复默认。
+- `Pond#getExpDistributionMode()` 已废弃：`continuous` 现在等同于把经验间隔设为 1 秒。
+- `RewardManager#startPoolRewardTasks` / `stopPoolRewardTasks` 已废弃且不再有作用：所有池共用一个每秒计时器，修改池的设置后立即生效，无需重启任务。
+- 修改 `Pond` 属性后仍需调用 `plugin.getPondManager().savePonds(true)` 持久化；修改了区域、世界、启用状态时再调用 `plugin.rescanPlayersInPonds()`。
+- `PlayerData` 新增 `getLastResetDay()`（统计日，以 `daily-reset.time` 为分界），`getLastReset()` 保留但已废弃。
+
+---
+
 ## ⚠️ 注意事项
 
-1. **线程安全**：所有 API 方法均可在主线程安全调用。内部涉及数据库的操作已通过异步队列处理。
+1. **线程安全**：所有 API 方法均可在主线程（Folia 下为玩家所在区域线程）调用。读写磁盘/数据库的操作全部在插件自己的存储线程上排队执行，不会阻塞主线程。
 2. **空值检查**：始终检查 `YiyunAFKpondAPI.get()` 是否为 `null`，以及 `isFullyInitialized()` 是否为 `true`。
+   玩家数据只在玩家在线时常驻内存，`getPlayerData(player)` 对离线玩家返回 `null`。
 3. **数据一致性**：通过 `setPlayerAfk` / `setPlayerNotAfk` 修改状态不会触发进入/离开消息和 Title 显示。如需完整流程，请将玩家传送到池区域内。
 4. **Pond 对象可变性**：通过 API 获取的 `Pond` 对象是引用而非副本，通过 setter 修改属性会影响插件内部状态。修改后需调用 `plugin.getPondManager().savePonds(true)` 持久化。
 5. **PlayerData 只读建议**：通过 `getPlayerData()` 获取的 `PlayerData` 对象可直接修改，但建议仅用于读取。写入操作请优先使用 API 方法，以确保 UI 更新和数据保存的一致性。

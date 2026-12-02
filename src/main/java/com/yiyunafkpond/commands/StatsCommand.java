@@ -1,127 +1,81 @@
 package com.yiyunafkpond.commands;
 
 import com.yiyunafkpond.YiyunAFKpond;
-import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
-import com.yiyunafkpond.util.TimeUtil;
-import org.bukkit.Bukkit;
+import com.yiyunafkpond.reward.RewardManager;
+import com.yiyunafkpond.util.DurationParser;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
 
-public class StatsCommand implements SubCommand {
-    private final YiyunAFKpond plugin;
-    public StatsCommand(YiyunAFKpond plugin) { this.plugin = plugin; }
-    @Override public String getName() { return "stats"; }
-    @Override public String getDescription() { return "显示统计数据"; }
-    @Override public String getUsage() { return "stats [player <名称>|pool <池ID>]"; }
-    @Override public String getPermission() { return "yiyunafkpond.admin.stats"; }
-    @Override public boolean isPlayerOnly() { return false; }
-    
+/** 全服统计（从存储汇总，包含离线玩家）与单池统计。 */
+public class StatsCommand extends BaseCommand {
+    public StatsCommand(YiyunAFKpond plugin) {
+        super(plugin, "stats", "yiyunafkpond.admin.stats", "data", false);
+    }
+
     @Override
     public boolean execute(CommandSender sender, String[] args) {
         if (args.length == 1) {
-            showGlobalStats(sender);
-        } else if (args.length == 2) {
-            showPlayerStats(sender, args[1]);
-        } else if (args.length == 3 && args[1].equalsIgnoreCase("pool")) {
-            showPoolStats(sender, args[2]);
+            showGlobal(sender);
+        } else if (args[1].equalsIgnoreCase("pool") || args[1].equalsIgnoreCase("pond")) {
+            if (args.length < 3) {
+                usage(sender);
+                return true;
+            }
+            Pond pond = requirePond(sender, args[2]);
+            if (pond != null) showPond(sender, pond);
         } else {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD用法：/yafk stats [player <名称>|pool <池ID>]");
+            // 兼容 1.0.x 的 /yafk stats <玩家>
+            String[] forwarded = {"player", "info", args[1]};
+            ((PlayerSubCommand) plugin.getCommandManager().getSubCommand("player")).execute(sender, forwarded);
         }
         return true;
     }
-    
-    private void showPlayerStats(CommandSender sender, String playerName) {
-        Player target = Bukkit.getPlayerExact(playerName);
-        if (target == null) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD玩家不存在或未在线: " + playerName);
-            return;
-        }
-        PlayerData data = plugin.getDataManager().getPlayerData(target.getUniqueId());
-        plugin.sendPlayerMessage(sender, "&#87CEEB=== 玩家统计: &#B0E0E6" + playerName + " &#87CEEB===");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总挂机时间: &#B0E0E6" + TimeUtil.formatDuration(data.getTotalAfkTime()));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总经验: &#B0E0E6" + data.getTotalXpGained());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总金币: &#B0E0E6" + String.format("%.2f", data.getTotalMoneyGained()));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总点券: &#B0E0E6" + data.getTotalPointGained());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5今日经验: &#B0E0E6" + data.getTodayExp());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5今日金币: &#B0E0E6" + String.format("%.2f", data.getTodayMoney()));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5今日点券: &#B0E0E6" + data.getTodayPoint());
-        
-        if (!data.getPondAfkTimes().isEmpty()) {
-            plugin.sendPlayerMessage(sender, "&#87CEEB--- 各池挂机时间 ---");
-            data.getPondAfkTimes().entrySet().stream()
-                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                    .forEach(entry -> {
-                        Pond pond = plugin.getPondManager().getPond(entry.getKey());
-                        String pondName = pond != null ? pond.getName() : entry.getKey();
-                        plugin.sendPlayerMessage(sender, "&#B0E0E6" + pondName + ": &#ADD8E6" + TimeUtil.formatDuration(entry.getValue()));
-                    });
-        }
-        
-        if (!data.getPoolTodayExp().isEmpty()) {
-            plugin.sendPlayerMessage(sender, "&#87CEEB--- 各池今日经验 ---");
-            data.getPoolTodayExp().entrySet().stream()
-                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                    .forEach(entry -> {
-                        Pond pond = plugin.getPondManager().getPond(entry.getKey());
-                        String pondName = pond != null ? pond.getName() : entry.getKey();
-                        plugin.sendPlayerMessage(sender, "&#B0E0E6" + pondName + ": &#ADD8E6" + entry.getValue());
-                    });
-        }
-        
-        if (!data.getPoolTodayMoney().isEmpty()) {
-            plugin.sendPlayerMessage(sender, "&#87CEEB--- 各池今日金币 ---");
-            data.getPoolTodayMoney().entrySet().stream()
-                    .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
-                    .forEach(entry -> {
-                        Pond pond = plugin.getPondManager().getPond(entry.getKey());
-                        String pondName = pond != null ? pond.getName() : entry.getKey();
-                        plugin.sendPlayerMessage(sender, "&#B0E0E6" + pondName + ": &#ADD8E6" + String.format("%.2f", entry.getValue()));
-                    });
-        }
+
+    private void showGlobal(CommandSender sender) {
+        send(sender, "common.loading");
+        plugin.getDataManager().aggregateAsync().whenComplete((stats, error) -> {
+            if (error != null) {
+                send(sender, "common.storage-error");
+                plugin.getLogger().warning("统计数据汇总失败: " + error.getMessage());
+                return;
+            }
+            lang().sendLines(sender, "command.stats.global",
+                    "players", stats.players(),
+                    "ponds", plugin.getPondManager().getPonds().size(),
+                    "afk_now", plugin.getPondManager().getTotalTrackedPlayers(),
+                    "time", DurationParser.formatHuman(stats.afkMillis() / 1000),
+                    "exp", stats.exp(),
+                    "money", RewardManager.formatMoney(stats.money()),
+                    "points", stats.points());
+            for (Pond pond : plugin.getPondManager().getPonds()) {
+                lang().sendRaw(sender, "command.stats.pond-line", "pool_name", pond.getName(), "id", pond.getId(),
+                        "online", plugin.getPondManager().getTrackedPlayerCount(pond.getId()));
+            }
+        });
     }
-    
-    private void showPoolStats(CommandSender sender, String poolId) {
-        Pond pond = plugin.getPondManager().getPond(poolId);
-        if (pond == null) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD未找到池: " + poolId);
-            return;
-        }
-        List<Player> playersInPond = plugin.getPondManager().getPlayersInPond(pond);
-        plugin.sendPlayerMessage(sender, "&#87CEEB=== 池统计: &#B0E0E6" + pond.getName() + " &#87CEEB===");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5状态: &#B0E0E6" + (pond.isEnabled() ? "启用" : "禁用"));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5经验间隔: &#B0E0E6" + pond.getExpInterval() + "秒");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5金币间隔: &#B0E0E6" + pond.getMoneyInterval() + "秒");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5点券间隔: &#B0E0E6" + pond.getPointInterval() + "秒");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5经验倍率: &#B0E0E6" + pond.getXpRate());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5金币倍率: &#B0E0E6" + pond.getMoneyRate());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5点券倍率: &#B0E0E6" + pond.getPointRate());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5每日经验上限: &#B0E0E6" + (pond.getExpMaxDaily() > 0 ? pond.getExpMaxDaily() : "无限制"));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5每日金币上限: &#B0E0E6" + (pond.getMoneyMaxDaily() > 0 ? String.format("%.2f", pond.getMoneyMaxDaily()) : "无限制"));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5每日点券上限: &#B0E0E6" + (pond.getPointMaxDaily() > 0 ? String.format("%.0f", pond.getPointMaxDaily()) : "无限制"));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5当前玩家数: &#B0E0E6" + playersInPond.size());
+
+    private void showPond(CommandSender sender, Pond pond) {
+        List<Player> players = plugin.getPondManager().getPlayersInPond(pond);
+        List<String> names = new ArrayList<>();
+        for (Player player : players) names.add(player.getName());
+        lang().sendLines(sender, "command.stats.pond",
+                "pool_name", pond.getName(), "id", pond.getId(),
+                "online", players.size(),
+                "players", names.isEmpty() ? lang().raw("common.none") : String.join(", ", names));
     }
-    
-    private void showGlobalStats(CommandSender sender) {
-        Collection<PlayerData> allData = plugin.getDataManager().getAllPlayerData();
-        long totalAfkTime = allData.stream().mapToLong(PlayerData::getTotalAfkTime).sum();
-        long totalXp = allData.stream().mapToLong(PlayerData::getTotalXpGained).sum();
-        double totalMoney = allData.stream().mapToDouble(PlayerData::getTotalMoneyGained).sum();
-        int totalPoint = allData.stream().mapToInt(PlayerData::getTotalPointGained).sum();
-        
-        plugin.sendPlayerMessage(sender, "&#87CEEB=== 全局统计 ===");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总玩家数: &#B0E0E6" + allData.size());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总池数: &#B0E0E6" + plugin.getPondManager().getPonds().size());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总挂机时间: &#B0E0E6" + TimeUtil.formatDuration(totalAfkTime));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总经验: &#B0E0E6" + totalXp);
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总金币: &#B0E0E6" + String.format("%.2f", totalMoney));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5总点券: &#B0E0E6" + totalPoint);
-        
-        for (Pond pond : plugin.getPondManager().getPonds()) {
-            int playersInPond = plugin.getPondManager().getPlayersInPond(pond).size();
-            plugin.sendPlayerMessage(sender, "&#B0E0E6" + pond.getName() + ": &#ADD8E6" + playersInPond + "人在线");
+
+    @Override
+    public List<String> tabComplete(CommandSender sender, String[] args) {
+        if (args.length == 2) {
+            List<String> options = new ArrayList<>(List.of("pool"));
+            options.addAll(onlinePlayers(args[1]));
+            return filter(options, args[1]);
         }
+        if (args.length == 3 && args[1].equalsIgnoreCase("pool")) return pondIds(args[2]);
+        return List.of();
     }
 }

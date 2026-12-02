@@ -1,126 +1,148 @@
-# YiyunAFKpond 核心配置文件
+# ┌──────────────────────────────────────────────────────────────┐
+# │                YiyunAFKpond 挂机池 · 主配置                   │
+# │   文档: https://github.com/Chun2919089965/YiyunAFKpond          │
+# └──────────────────────────────────────────────────────────────┘
+#
+# · 修改后保存即可自动生效，无需重启或 /yafk reload。
+# · 挂机池本身（区域、奖励）在 ponds.yml；所有提示文字在 messages.yml。
+# · 时长可以写 30s / 2m / 1h30m，纯数字按秒计算。
 
-# 核心设置
-core:
-  debug: false          # 调试模式，启用后输出详细日志
-  auto-complete: true   # 自动补全缺失配置项
-  # 玩家位置自愈间隔（秒），用于兼容家具座椅、载具和其他插件移动
-  presence-reconcile-interval: 1
+# 配置文件版本，请勿修改（插件据此自动升级旧配置）
+config-version: 2
 
-# 数据存储设置
+# ─────────────────────────── 基础 ───────────────────────────
+general:
+  # 调试模式：在控制台输出详细日志，排查问题时再打开
+  debug: false
+  # 插件更新后，把新增的配置项自动补进本文件（保留你已有的修改和注释）
+  auto-complete: true
+  # 匿名使用统计（bStats），帮助作者了解插件的使用情况
+  bstats: true
+
+# ─────────────────────────── 挂机判定 ───────────────────────────
+presence:
+  # 位置校正间隔（秒）。用于兼容家具座椅、载具和其他插件移动玩家的情况
+  check-interval: 1
+  # 坐椅子/骑乘时向上放宽的格数。
+  # 坐下后人物会比站立时低一点，放宽 1 格可避免坐在池边或最底层时被误判为离开
+  seat-tolerance: 1.0
+  # 离开挂机池后多少秒内回来，既不提示"离开/进入"，奖励计时也不清零（0 = 关闭）
+  leave-grace: 2s
+
+# ─────────────────────────── 每日重置 ───────────────────────────
+daily-reset:
+  # 每天几点开始新的一天（24 小时制）。每日上限、今日统计都按这个时间清零
+  time: "00:00"
+
+# 全服每日上限：一个玩家在所有挂机池里加起来每天最多获得多少（0 = 不限）
+server-daily-limit:
+  exp: 0
+  money: 100000
+  points: 100000
+
+# ─────────────────────────── 显示 ───────────────────────────
+display:
+  # 各类提示显示在哪里：chat(聊天栏) / actionbar(物品栏上方) / off(不显示)
+  notify:
+    rewards: actionbar     # 获得奖励（同一秒内的多种奖励会合并成一行）
+    enter-leave: chat      # 进入/离开挂机池
+    limits: chat           # 达到每日上限、背包已满等
+
+  # 进入/离开时的大标题（文字在 messages.yml 的 title 部分）
+  title:
+    enabled: true
+    fade-in: 10            # 单位: tick（20 tick = 1 秒）
+    stay: 40
+    fade-out: 10
+
+  # 音效：格式为 "音效名:音量:音调"，留空则不播放
+  # 音效名参考 https://minecraft.wiki/w/Sounds.json （例如 block.note_block.chime）
+  sounds:
+    enter: "block.note_block.chime:0.6:1.4"
+    leave: "block.note_block.chime:0.6:0.8"
+    reward: ""
+
+  # 屏幕顶部的进度条：显示今天在当前池离每日上限还差多少
+  bossbar:
+    enabled: true
+    # separate = 经验/金币/点券各一条；combined = 合并成一条
+    mode: separate
+    style: NOTCHED_20      # PROGRESS / NOTCHED_6 / NOTCHED_10 / NOTCHED_12 / NOTCHED_20
+    dynamic-color: true    # 按进度自动变色：蓝 → 绿 → 黄 → 红
+    hide-when-full: true   # 达到上限后隐藏
+    hide-when-unlimited: true  # 没有设置上限时不显示
+    # dynamic-color 关闭时使用的颜色：BLUE / GREEN / PINK / PURPLE / RED / WHITE / YELLOW
+    colors:
+      exp: GREEN
+      money: YELLOW
+      points: PURPLE
+
+  # 常驻动作栏状态（显示池名和下次奖励倒计时）。和奖励提示共用动作栏，奖励提示会优先显示
+  actionbar-status: false
+
+  # 界面刷新间隔（秒）
+  update-interval: 1
+
+# ─────────────────────────── 安全 ───────────────────────────
+security:
+  # 开启后，没有单独设置权限的池也需要 yiyunafkpond.pool.<池ID> 或 yiyunafkpond.pool.* 才能进入
+  require-pool-permission: false
+
+  teleport-intercept:
+    # 从池外传送进池时如何处理（池内走动、坐下/站起不受影响）：
+    #   restricted - 只拦截没有进入权限的传送，有权限的玩家正常挂机（推荐）
+    #   all        - 拦截所有传送进池（包括 /tpa /home /warp）
+    #   redirect   - 不拦截，改送到该池的传送入口点（ponds.yml 的 teleport-entry），未设置入口点则拦截
+    #   off        - 不拦截
+    mode: restricted
+    # 这些原因引起的传送一律放行
+    ignored-causes:
+      - ENDER_PEARL        # 末影珍珠
+      - CHORUS_FRUIT       # 紫颂果
+      - SPECTATE           # 旁观模式
+      - EXIT_BED           # 下床
+      - DISMOUNT           # 下坐骑/离开座椅
+    # 持有此权限的玩家不受传送拦截
+    bypass-permission: yiyunafkpond.bypass.teleport
+
+  # 同 IP 限制：防止开小号挂机
+  ip-limit:
+    enabled: false
+    mode: global           # global = 所有池合计 / per-pool = 每个池单独计算
+    max-per-ip: 1          # 同一 IP 最多几个角色同时挂机
+    bypass-permission: yiyunafkpond.bypass.ip
+
+# ─────────────────────────── 数据存储 ───────────────────────────
 storage:
-  type: yaml            # 存储类型: yaml / sqlite / mysql
-  prefix: yiyunafkpond_ # 数据库表前缀 (sqlite/mysql 通用)
-  mysql:                # MySQL配置 (仅type为mysql时生效)
+  # yaml   - 每个玩家一个文件，开箱即用，适合小服
+  # sqlite - 单文件数据库，适合中型服
+  # mysql  - 外部数据库（兼容 MariaDB），适合大服或群组服
+  type: yaml
+  # sqlite / mysql 的表名前缀
+  table-prefix: yiyunafkpond_
+
+  mysql:
     host: localhost
     port: 3306
     database: yiyunafkpond
     username: root
     password: password
-    useConnectionPool: true   # 是否使用连接池 (需要HikariCP)
-    pool-size: 10             # 连接池最大连接数
-    pool-min-idle: 2          # 连接池最小空闲连接数
-    connection-timeout: 30000 # 连接超时时间(毫秒)
-    idle-timeout: 600000      # 空闲连接超时时间(毫秒)
-    max-lifetime: 1800000     # 连接最大存活时间(毫秒)
+    use-ssl: false
+    # 连接池（HikariCP）。关闭后使用单连接
+    pool:
+      enabled: true
+      max-size: 10
+      min-idle: 2
+      connection-timeout: 30000   # 毫秒
+      idle-timeout: 600000
+      max-lifetime: 1800000
 
-# 数据库依赖仅在使用 sqlite/mysql 时下载，并缓存到插件的 libs 目录
-libraries:
-  download:
+  # 使用 sqlite / mysql 时，数据库驱动会在首次启动时下载到 plugins/YiyunAFKpond/libs/
+  library-download:
     connect-timeout-ms: 10000
     read-timeout-ms: 60000
-    repositories:
+    # 下载镜像，按顺序尝试
+    mirrors:
       - "https://maven.aliyun.com/repository/central/"
       - "https://repo.huaweicloud.com/repository/maven/"
       - "https://repo.maven.apache.org/maven2/"
-
-# 服务器总上限 (0表示无上限)
-server-limits:
-  total-exp-daily: 0      # 所有池每日总经验上限
-  total-money-daily: 100000.0   # 所有池每日总金币上限
-  total-point-daily: 100000.0   # 所有池每日总点券上限
-
-# 每日重置设置
-reset:
-  enabled: true        # 是否启用每日重置
-  time: "00:00"        # 重置时间 (24小时制)
-
-# 显示设置
-display:
-  update-interval: 1   # UI更新间隔(秒)
-  # 玩家消息显示模式: chat(聊天框) / actionbar(动作栏)
-  # 影响范围: 进入/离开消息、奖励消息、上限提示消息
-  player-message-mode: chat
-  # 颜色格式支持:
-  #   传统颜色码: &e, &6, &a 等
-  #   Hex颜色码: &#87CEEB, &#B0E0E6 等（浅蓝色渐变色系）
-  #   MiniMessage标签: <gradient:#87CEEB:#B0E0E6>渐变</gradient> 等
-  bossbar:
-    enabled: true      # 是否启用BossBar
-    # 每种奖励类型独立显示一条BossBar，达到每日上限后自动隐藏
-    hide-when-max: true  # 达到每日上限后隐藏该条BossBar
-    hide-when-no-limit: true  # 无每日上限时隐藏该条BossBar
-    style: NOTCHED_20  # 样式: PROGRESS/NOTCHED_6/NOTCHED_10/NOTCHED_12/NOTCHED_20
-    dynamic-color: true  # 动态颜色 (根据进度自动变色: 蓝→绿→黄→红)
-    # 可用占位符: {pool_name}, {pool_id}, {pond_today_exp}, {pond_exp_max},
-    #   {pond_today_money}, {pond_money_max}, {pond_today_point}, {pond_point_max},
-    #   {today_exp}, {today_money}, {today_point},
-    #   {exp_rate}, {money_rate}, {point_rate}, {exp}, {money}, {point}
-    exp:
-      title: "&#87CEEB【{pool_name}】 &#B0E0E6经验: &#ADD8E6{pond_today_exp}/&#87CEEB{pond_exp_max}"
-      color: BLUE     # 默认颜色 (dynamic-color开启时自动覆盖)
-    money:
-      title: "&#87CEEB【{pool_name}】 &#B0E0E6金币: &#ADD8E6{pond_today_money}/&#87CEEB{pond_money_max}"
-      color: BLUE     # 默认颜色 (dynamic-color开启时自动覆盖)
-    point:
-      title: "&#87CEEB【{pool_name}】 &#B0E0E6点券: &#ADD8E6{pond_today_point}/&#87CEEB{pond_point_max}"
-      color: BLUE     # 默认颜色 (dynamic-color开启时自动覆盖)
-  actionbar:
-    enabled: false     # 是否启用ActionBar
-    # 可用占位符: {pool_name}, {pool_id}, {exp}, {money}, {point},
-    #   {today_exp}, {today_money}, {today_point},
-    #   {pond_today_exp}, {pond_today_money}, {pond_today_point},
-    #   {online_players}, {exp_max}, {money_max}, {point_max},
-    #   {pond_exp_max}, {pond_money_max}, {pond_point_max},
-    #   {exp_rate}, {money_rate}, {point_rate}
-    format: "&#B0E0E6【{pool_name}】 &#87CEEB+{exp} 经验 &#ADD8E6| &#87CEEB+{money} 金币"
-  title:
-    enabled: true      # 是否启用Title提示
-    enter-title: "&#87CEEB欢迎来到 &#B0E0E6{pool_name}"
-    enter-subtitle: "&#ADD8E6享受您的挂机时光~"
-    leave-title: "&#87CEEB感谢光临"
-    leave-subtitle: "&#ADD8E6期待下次再见~"
-    fade-in: 10        # 淡入时间(tick)
-    stay: 40           # 停留时间(tick)
-    fade-out: 10       # 淡出时间(tick)
-
-# 安全设置
-security:
-  enter-permission-check:
-    # 开启后，无 requiredPermission 的池需要 yiyunafkpond.pool.<池ID> 或 pool.*
-    enabled: false
-  teleport-intercept:
-    # 传送拦截模式（从池外传送到池内时生效，同池内传送不受影响）:
-    #   all        - 拦截所有传送进池的传送（含 /tpa /home /warp 等，原 enabled: true 行为）
-    #   restricted - 只拦截没有该池进入权限的传送；有权限的玩家传送落地后正常开始挂机（推荐）
-    #   redirect   - 不取消传送，改为落到该池的 teleport-entry-point 入口点；
-    #                未配置入口点的池回退为取消传送
-    #   off        - 不拦截（原 enabled: false 行为）
-    # 旧配置 enabled: true/false 仍兼容（分别映射为 all/off）
-    mode: restricted
-    # 放行的传送原因（这些原因触发的传送不会被拦截）
-    ignored-causes:
-      - ENDER_PEARL    # 末影珍珠
-      - CHORUS_FRUIT   # 紫颂果
-      - SPECTATE       # 旁观模式切换
-      - EXIT_BED       # 下床
-  ip-limit:
-    enabled: false     # 是否启用IP限制 (防止小号挂机)
-    mode: global       # 限制模式: global(全局限制) / per-pool(仅限制同一池)
-    max-per-ip: 1      # 同IP最多允许几个玩家同时在挂机池中
-    bypass-permission: yiyunafkpond.bypass.ip  # 绕过IP限制的权限
-    message: "&#6CA6CD检测到同IP已有其他角色在挂机池中，已阻止进入！"
-
-# 统计设置
-stats:
-  bstats-enabled: true  # 是否启用 bStats 统计 (默认开启，帮助开发者了解插件使用情况)

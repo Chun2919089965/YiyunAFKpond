@@ -4,36 +4,60 @@ import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.Pond;
 import org.bukkit.command.CommandSender;
 
-public class RemoveCommand implements SubCommand {
-    private final YiyunAFKpond plugin;
-    
-    public RemoveCommand(YiyunAFKpond plugin) { this.plugin = plugin; }
-    
-    @Override public String getName() { return "remove"; }
-    @Override public String getDescription() { return "删除已存在的AFK池"; }
-    @Override public String getUsage() { return "remove <池ID>"; }
-    @Override public String getPermission() { return "yiyunafkpond.admin.delete"; }
-    @Override public boolean isPlayerOnly() { return false; }
-    
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/** 删除需要二次确认，防止手滑。 */
+public class RemoveCommand extends BaseCommand {
+    private static final long CONFIRM_WINDOW_MS = 30_000L;
+    private static final UUID CONSOLE = new UUID(0, 0);
+    private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
+
+    private record Pending(String pondId, long time) {
+    }
+
+    public RemoveCommand(YiyunAFKpond plugin) {
+        super(plugin, "remove", "yiyunafkpond.admin.delete", "pond", false);
+    }
+
+    @Override
+    public List<String> getAliases() {
+        return List.of("delete");
+    }
+
     @Override
     public boolean execute(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD使用方法: /yafk remove <池ID>");
+            usage(sender);
             return true;
         }
-        String poolId = args[1].toLowerCase();
-        Pond pond = plugin.getPondManager().getPond(poolId);
-        if (pond == null) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD池ID不存在！");
+        Pond pond = requirePond(sender, args[1]);
+        if (pond == null) return true;
+
+        UUID key = sender instanceof org.bukkit.entity.Player player ? player.getUniqueId() : CONSOLE;
+        boolean confirmed = args.length >= 3 && args[2].equalsIgnoreCase("confirm");
+        Pending previous = pending.get(key);
+        boolean recent = previous != null && previous.pondId().equals(pond.getId())
+                && System.currentTimeMillis() - previous.time() < CONFIRM_WINDOW_MS;
+        if (!confirmed || !recent) {
+            pending.put(key, new Pending(pond.getId(), System.currentTimeMillis()));
+            send(sender, "command.remove.confirm", "pool_name", pond.getName(), "id", pond.getId(),
+                    "online", plugin.getPondManager().getTrackedPlayerCount(pond.getId()));
             return true;
         }
-        String poolName = pond.getName();
-        plugin.getRewardManager().stopPoolRewardTasks(pond);
-        plugin.getPondManager().removePond(poolId);
+        pending.remove(key);
+        plugin.getPondManager().deletePond(pond.getId());
         plugin.rescanPlayersInPonds();
-        plugin.sendPlayerMessage(sender, "&#87CEEB成功删除AFK池: &#B0E0E6" + poolName + " &#ADD8E6(" + poolId + ")");
         plugin.getPondManager().savePonds(true);
-        plugin.getAuditLogger().logPoolDelete(sender, poolId);
+        plugin.getAuditLogger().logPoolDelete(sender, pond.getId());
+        send(sender, "command.remove.success", "pool_name", pond.getName(), "id", pond.getId());
         return true;
+    }
+
+    @Override
+    public List<String> tabComplete(CommandSender sender, String[] args) {
+        return args.length == 2 ? pondIds(args[1]) : List.of();
     }
 }

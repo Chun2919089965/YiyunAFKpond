@@ -1,112 +1,127 @@
 package com.yiyunafkpond.pond.selection;
 
-import com.tcoded.folialib.wrapper.task.WrappedTask;
 import com.yiyunafkpond.YiyunAFKpond;
-import com.yiyunafkpond.util.ColorUtil;
+import com.yiyunafkpond.config.LanguageManager;
+import com.yiyunafkpond.pond.Pond;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * 选区工具与粒子边框（选区预览、/yafk show 显示池边界）。
+ */
 public class SelectionManager {
-    private final YiyunAFKpond plugin;
-    // Folia 下不同玩家的交互事件运行在不同区域线程，必须使用并发容器
-    private final Map<UUID, PondSelection> playerSelections;
-    private final Material selectionToolMaterial = Material.BLAZE_ROD;
-    private final String selectionToolName = "&#87CEEB[挂机池] 选区工具";
-    private final List<String> selectionToolLore = List.of(
-            "&#ADD8E6左键设置第一点，右键设置第二点",
-            "&#ADD8E6跨世界选择将自动重置",
-            "&#6CA6CD唯一标识符: &#B0E0E6YIYUNAFKPOND_SELECTION_TOOL"
-    );
-    private final int selectionToolCustomModelData = 1000001;
-    private final Component expectedDisplayName;
-    private final List<Component> expectedLore;
-    private final Component uniqueIdentifierComponent;
+    private static final Material TOOL_MATERIAL = Material.BLAZE_ROD;
+    /** 1.0.x 时期的工具靠说明文字识别，这里继续兼容。 */
+    private static final String LEGACY_TOOL_MARK = "YIYUNAFKPOND_SELECTION_TOOL";
+    private static final int LEGACY_CUSTOM_MODEL_DATA = 1000001;
 
-    // ── 粒子渲染 ──
     private static final double PARTICLE_STEP = 0.3;
-    private static final int RENDER_DURATION_TICKS = 200;   // 10 秒
-    private static final int RENDER_INTERVAL_TICKS = 8;     // ~2.5 fps
-    private static final int MAX_FRAMES = RENDER_DURATION_TICKS / RENDER_INTERVAL_TICKS; // 25
-    private static final Color EDGE_COLOR = Color.fromRGB(135, 206, 235); // &#87CEEB 天空蓝
+    private static final int RENDER_INTERVAL_TICKS = 8;
+    private static final int MAX_FRAMES = 200 / RENDER_INTERVAL_TICKS;
+    private static final int MAX_EDGE_LENGTH = 256;
+    private static final Color SELECTION_COLOR = Color.fromRGB(135, 206, 235);
+    private static final Color POND_COLOR = Color.fromRGB(142, 227, 176);
     private static final float PARTICLE_SIZE = 1.2f;
 
+    private final YiyunAFKpond plugin;
+    private final NamespacedKey toolKey;
+    private final Map<UUID, PondSelection> playerSelections = new ConcurrentHashMap<>();
     private final Map<UUID, AtomicInteger> activeRenderFrames = new ConcurrentHashMap<>();
 
     public SelectionManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
-        this.playerSelections = new ConcurrentHashMap<>();
-        this.expectedDisplayName = ColorUtil.parseToComponent(selectionToolName);
-        this.expectedLore = new ArrayList<>();
-        for (String line : selectionToolLore) {
-            expectedLore.add(ColorUtil.parseToComponent(line));
-        }
-        this.uniqueIdentifierComponent = ColorUtil.parseToComponent("&#6CA6CD唯一标识符: &#B0E0E6YIYUNAFKPOND_SELECTION_TOOL");
+        this.toolKey = new NamespacedKey(plugin, "selection_tool");
     }
 
+    private LanguageManager lang() {
+        return plugin.getLanguageManager();
+    }
+
+    // ==================== 工具 ====================
+
     public void giveSelectionTool(Player player) {
-        ItemStack tool = new ItemStack(selectionToolMaterial);
+        ItemStack tool = new ItemStack(TOOL_MATERIAL);
         ItemMeta meta = tool.getItemMeta();
-        meta.displayName(expectedDisplayName);
-        meta.lore(expectedLore);
-        meta.setCustomModelData(selectionToolCustomModelData);
+        meta.displayName(lang().component("selection.tool-name").decoration(TextDecoration.ITALIC, false));
+        meta.lore(lang().components("selection.tool-lore").stream()
+                .map(line -> line.decoration(TextDecoration.ITALIC, false)).toList());
+        meta.getPersistentDataContainer().set(toolKey, PersistentDataType.BYTE, (byte) 1);
         tool.setItemMeta(meta);
-        player.getInventory().addItem(tool);
-        plugin.sendPlayerMessage(player, "&#87CEEB已获得挂机池选区工具！");
-        plugin.sendPlayerMessage(player, "&#B0E0E6左键点击设置第一点，右键点击设置第二点");
-        plugin.sendPlayerMessage(player, "&#ADD8E6使用 /yiyunafkpond create <池ID> <名称> 创建挂机池");
+
+        java.util.Map<Integer, ItemStack> leftover = player.getInventory().addItem(tool);
+        leftover.values().forEach(item -> player.getWorld().dropItemNaturally(player.getLocation(), item));
+        lang().send(player, "selection.received");
     }
 
     public boolean isSelectionTool(ItemStack item) {
-        if (item == null || item.getType() != selectionToolMaterial) return false;
+        if (item == null || item.getType() != TOOL_MATERIAL || !item.hasItemMeta()) return false;
         ItemMeta meta = item.getItemMeta();
-        if (meta == null) return false;
-        if (!Objects.equals(expectedDisplayName, meta.displayName())) return false;
+        if (meta.getPersistentDataContainer().has(toolKey, PersistentDataType.BYTE)) return true;
+        // 兼容旧版工具
+        if (!meta.hasCustomModelData() || meta.getCustomModelData() != LEGACY_CUSTOM_MODEL_DATA) return false;
         List<Component> lore = meta.lore();
-        if (lore == null || lore.isEmpty()) return false;
-        if (!lore.contains(uniqueIdentifierComponent)) return false;
-        return meta.hasCustomModelData() && meta.getCustomModelData() == selectionToolCustomModelData;
+        if (lore == null) return false;
+        for (Component line : lore) {
+            String plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(line);
+            if (plain.contains(LEGACY_TOOL_MARK)) return true;
+        }
+        return false;
     }
 
-    public void setFirstPoint(Player player, Location location) {
-        PondSelection sel = playerSelections.computeIfAbsent(player.getUniqueId(), k -> new PondSelection());
-        sel.setFirstPoint(location);
-        plugin.sendPlayerMessage(player, "&#87CEEB已设置第一点：&#B0E0E6" + formatLocation(location));
+    // ==================== 选点 ====================
 
-        if (sel.isComplete()) {
-            renderSelection(player, sel);
-            showCompleteMessage(player, sel);
-        }
+    public void setFirstPoint(Player player, Location location) {
+        PondSelection selection = playerSelections.computeIfAbsent(player.getUniqueId(), k -> new PondSelection());
+        resetIfOtherWorld(player, selection, location);
+        selection.setFirstPoint(location);
+        lang().send(player, "selection.point1", "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ());
+        onPointChanged(player, selection);
     }
 
     public void setSecondPoint(Player player, Location location) {
-        PondSelection sel = playerSelections.computeIfAbsent(player.getUniqueId(), k -> new PondSelection());
-        sel.setSecondPoint(location);
-        plugin.sendPlayerMessage(player, "&#87CEEB已设置第二点：&#B0E0E6" + formatLocation(location));
+        PondSelection selection = playerSelections.computeIfAbsent(player.getUniqueId(), k -> new PondSelection());
+        resetIfOtherWorld(player, selection, location);
+        selection.setSecondPoint(location);
+        lang().send(player, "selection.point2", "x", location.getBlockX(), "y", location.getBlockY(), "z", location.getBlockZ());
+        onPointChanged(player, selection);
+    }
 
-        if (sel.isComplete()) {
-            renderSelection(player, sel);
-            showCompleteMessage(player, sel);
+    private void resetIfOtherWorld(Player player, PondSelection selection, Location location) {
+        Location existing = selection.getFirstPoint() != null ? selection.getFirstPoint() : selection.getSecondPoint();
+        if (existing != null && existing.getWorld() != null && !existing.getWorld().equals(location.getWorld())) {
+            selection.setFirstPoint(null);
+            selection.setSecondPoint(null);
+            lang().send(player, "selection.world-changed");
         }
     }
 
-    private void showCompleteMessage(Player player, PondSelection sel) {
-        plugin.sendPlayerMessage(player, "&#87CEEB选区完成！");
-        plugin.sendPlayerMessage(player, "&#ADD8E6区域大小：&#B0E0E6" + sel.getSize() + " &#ADD8E6方块");
-        plugin.sendPlayerMessage(player, "&#ADD8E6使用 /yiyunafkpond create <池ID> <名称> 创建挂机池");
+    private void onPointChanged(Player player, PondSelection selection) {
+        if (!selection.isComplete()) return;
+        Location min = selection.getMinPoint();
+        Location max = selection.getMaxPoint();
+        lang().send(player, "selection.complete",
+                "size", selection.getSize(),
+                "dx", max.getBlockX() - min.getBlockX() + 1,
+                "dy", max.getBlockY() - min.getBlockY() + 1,
+                "dz", max.getBlockZ() - min.getBlockZ() + 1);
+        renderBox(player, min.getWorld(), min.getBlockX(), min.getBlockY(), min.getBlockZ(),
+                max.getBlockX(), max.getBlockY(), max.getBlockZ(), SELECTION_COLOR);
     }
 
     public PondSelection getSelection(Player player) {
@@ -116,119 +131,85 @@ public class SelectionManager {
     public void clearSelection(Player player) {
         playerSelections.remove(player.getUniqueId());
         cancelParticleRender(player);
-        plugin.sendPlayerMessage(player, "&#87CEEB已清除选区");
+        lang().send(player, "selection.cleared");
     }
 
-    private String formatLocation(Location loc) {
-        return "X:" + loc.getBlockX() + ", Y:" + loc.getBlockY() + ", Z:" + loc.getBlockZ();
+    /** 创建或修改区域后静默清除选区。 */
+    public void discardSelection(Player player) {
+        playerSelections.remove(player.getUniqueId());
+        cancelParticleRender(player);
     }
 
     public Material getSelectionToolMaterial() {
-        return selectionToolMaterial;
+        return TOOL_MATERIAL;
     }
 
-    public String getSelectionToolName() {
-        return selectionToolName;
+    // ==================== 粒子边框 ====================
+
+    /** 用粒子显示挂机池的边界 10 秒。 */
+    public void showPondBounds(Player player, Pond pond) {
+        renderBox(player, pond.getWorld(), pond.getMinX(), pond.getMinY(), pond.getMinZ(),
+                pond.getMaxX(), pond.getMaxY(), pond.getMaxZ(), POND_COLOR);
     }
 
-    // ==================== 粒子渲染 ====================
-
-    /**
-     * 启动（或重启）选区粒子边框渲染。先取消旧渲染再启动新的。
-     */
-    private void renderSelection(Player player, PondSelection sel) {
-        UUID playerId = player.getUniqueId();
-
-        // 取消旧渲染
+    private void renderBox(Player player, World world, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                           Color color) {
         cancelParticleRender(player);
-
-        AtomicInteger frameCounter = new AtomicInteger(0);
-        activeRenderFrames.put(playerId, frameCounter);
-
-        scheduleNextFrame(player, sel, frameCounter);
+        AtomicInteger frames = new AtomicInteger();
+        activeRenderFrames.put(player.getUniqueId(), frames);
+        Box box = new Box(world, minX, minY, minZ, maxX + 1, maxY + 1, maxZ + 1,
+                new Particle.DustOptions(color, PARTICLE_SIZE));
+        scheduleNextFrame(player, box, frames);
     }
 
-    /** 自调度帧循环，每次绘制粒子后延迟 RENDER_INTERVAL_TICKS 调度下一帧 */
-    private void scheduleNextFrame(Player player, PondSelection sel, AtomicInteger frameCounter) {
-        if (!player.isOnline()) {
-            activeRenderFrames.remove(player.getUniqueId());
+    private record Box(World world, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+                       Particle.DustOptions dust) {
+    }
+
+    private void scheduleNextFrame(Player player, Box box, AtomicInteger frames) {
+        if (!player.isOnline() || frames.incrementAndGet() > MAX_FRAMES) {
+            activeRenderFrames.remove(player.getUniqueId(), frames);
             return;
         }
-
-        int frame = frameCounter.incrementAndGet();
-        if (frame > MAX_FRAMES) {
-            activeRenderFrames.remove(player.getUniqueId());
-            return;
+        if (box.world() != null && box.world().equals(player.getWorld())) {
+            drawEdges(player, box);
         }
-
-        drawCuboidEdges(player, sel);
-
         plugin.getSchedulerManager().getAdapter().runAtEntityLater(player,
-            () -> scheduleNextFrame(player, sel, frameCounter),
-            RENDER_INTERVAL_TICKS);
+                () -> scheduleNextFrame(player, box, frames), RENDER_INTERVAL_TICKS);
     }
 
-    /** 绘制选区立方体的 12 条棱边 */
-    private void drawCuboidEdges(Player player, PondSelection sel) {
-        Location min = sel.getMinPoint();
-        Location max = sel.getMaxPoint();
-        if (min == null || max == null) return;
-
-        double minX = min.getX();
-        double minY = min.getY();
-        double minZ = min.getZ();
-        double maxX = max.getX() + 1;  // +1 让粒子落在方块外边缘
-        double maxY = max.getY() + 1;
-        double maxZ = max.getZ() + 1;
-
-        Particle.DustOptions dust = new Particle.DustOptions(EDGE_COLOR, PARTICLE_SIZE);
-
-        // 底面 (Y = minY)
-        drawParticleLine(player, dust, minX, minY, minZ, maxX, minY, minZ);
-        drawParticleLine(player, dust, maxX, minY, minZ, maxX, minY, maxZ);
-        drawParticleLine(player, dust, maxX, minY, maxZ, minX, minY, maxZ);
-        drawParticleLine(player, dust, minX, minY, maxZ, minX, minY, minZ);
-
-        // 顶面 (Y = maxY)
-        drawParticleLine(player, dust, minX, maxY, minZ, maxX, maxY, minZ);
-        drawParticleLine(player, dust, maxX, maxY, minZ, maxX, maxY, maxZ);
-        drawParticleLine(player, dust, maxX, maxY, maxZ, minX, maxY, maxZ);
-        drawParticleLine(player, dust, minX, maxY, maxZ, minX, maxY, minZ);
-
-        // 四条垂直棱
-        drawParticleLine(player, dust, minX, minY, minZ, minX, maxY, minZ);
-        drawParticleLine(player, dust, maxX, minY, minZ, maxX, maxY, minZ);
-        drawParticleLine(player, dust, maxX, minY, maxZ, maxX, maxY, maxZ);
-        drawParticleLine(player, dust, minX, minY, maxZ, minX, maxY, maxZ);
+    private void drawEdges(Player player, Box b) {
+        line(player, b, b.minX, b.minY, b.minZ, b.maxX, b.minY, b.minZ);
+        line(player, b, b.maxX, b.minY, b.minZ, b.maxX, b.minY, b.maxZ);
+        line(player, b, b.maxX, b.minY, b.maxZ, b.minX, b.minY, b.maxZ);
+        line(player, b, b.minX, b.minY, b.maxZ, b.minX, b.minY, b.minZ);
+        line(player, b, b.minX, b.maxY, b.minZ, b.maxX, b.maxY, b.minZ);
+        line(player, b, b.maxX, b.maxY, b.minZ, b.maxX, b.maxY, b.maxZ);
+        line(player, b, b.maxX, b.maxY, b.maxZ, b.minX, b.maxY, b.maxZ);
+        line(player, b, b.minX, b.maxY, b.maxZ, b.minX, b.maxY, b.minZ);
+        line(player, b, b.minX, b.minY, b.minZ, b.minX, b.maxY, b.minZ);
+        line(player, b, b.maxX, b.minY, b.minZ, b.maxX, b.maxY, b.minZ);
+        line(player, b, b.maxX, b.minY, b.maxZ, b.maxX, b.maxY, b.maxZ);
+        line(player, b, b.minX, b.minY, b.maxZ, b.minX, b.maxY, b.maxZ);
     }
 
-    /** 在两点间按 PARTICLE_STEP 间隔生成 REDSTONE 粒子 */
-    private void drawParticleLine(Player player, Particle.DustOptions dust,
-                                   double x1, double y1, double z1,
-                                   double x2, double y2, double z2) {
+    private void line(Player player, Box box, double x1, double y1, double z1, double x2, double y2, double z2) {
         double dx = x2 - x1;
         double dy = y2 - y1;
         double dz = z2 - z1;
         double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (length == 0) return;
-
-        int steps = Math.max(1, (int) (length / PARTICLE_STEP));
-        double stepX = dx / steps;
-        double stepY = dy / steps;
-        double stepZ = dz / steps;
-
+        // 超大区域按比例放大步长，避免一次生成过多粒子
+        double step = Math.max(PARTICLE_STEP, length / (MAX_EDGE_LENGTH / PARTICLE_STEP));
+        int steps = Math.max(1, (int) (length / step));
         for (int i = 0; i <= steps; i++) {
-            player.spawnParticle(Particle.REDSTONE,
-                x1 + stepX * i, y1 + stepY * i, z1 + stepZ * i,
-                1, 0, 0, 0, 0, dust);
+            double t = i / (double) steps;
+            player.spawnParticle(Particle.REDSTONE, x1 + dx * t, y1 + dy * t, z1 + dz * t, 1, 0, 0, 0, 0, box.dust());
         }
     }
 
-    /** 取消并清理玩家的粒子渲染 */
     public void cancelParticleRender(Player player) {
-        AtomicInteger prev = activeRenderFrames.remove(player.getUniqueId());
-        if (prev != null) {
-            prev.set(MAX_FRAMES + 1); // 向正在运行的帧循环发出停止信号
-        }
+        AtomicInteger previous = activeRenderFrames.remove(player.getUniqueId());
+        if (previous != null) previous.set(MAX_FRAMES + 1);
     }
 }

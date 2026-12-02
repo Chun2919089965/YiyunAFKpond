@@ -1,7 +1,7 @@
 name: YiyunAFKpond
 version: ${project.version}
 author: Chun2919089965
-description: 轻量化挂机池插件
+description: 轻量、高性能的挂机池插件
 main: com.yiyunafkpond.YiyunAFKpond
 api-version: "1.20"
 prefix: YiyunAFKpond
@@ -14,11 +14,11 @@ commands:
     aliases: [yafkpond, yafk]
     usage: /yiyunafkpond <子命令> [参数]
     permission: yiyunafkpond.use
-    permission-message: "&#6CA6CD您没有权限执行此命令"
+    permission-message: "§c你没有权限执行这个命令。"
 
 permissions:
   yiyunafkpond.use:
-    description: 使用 YiyunAFKpond 插件的基本权限
+    description: 使用基础命令（/yafk me 查看自己的挂机收益）
     default: true
   yiyunafkpond.user:
     description: 查看帮助信息的权限
@@ -41,6 +41,7 @@ permissions:
       yiyunafkpond.admin.stats: true
       yiyunafkpond.admin.reset: true
       yiyunafkpond.admin.item: true
+      yiyunafkpond.performance: true
   yiyunafkpond.admin.create:
     description: 创建挂机池的权限
     default: op
@@ -54,10 +55,10 @@ permissions:
     description: 列出挂机池的权限
     default: op
   yiyunafkpond.admin.info:
-    description: 查看挂机池信息的权限
+    description: 查看挂机池信息（/yafk info、/yafk show）
     default: op
   yiyunafkpond.admin.select:
-    description: 使用选区工具的权限
+    description: 使用选区工具（/yafk wand、/yafk selection）
     default: op
   yiyunafkpond.admin.reload:
     description: 重载插件配置的权限
@@ -90,7 +91,7 @@ permissions:
     description: 绕过挂机池同 IP 限制的权限
     default: op
   yiyunafkpond.pool.*:
-    description: 进入所有挂机池的权限
+    description: 进入所有挂机池（单个池为 yiyunafkpond.pool.<池ID>）
     default: op
   yiyunafkpond.reward.money:
     description: 获得金币奖励的权限

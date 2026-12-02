@@ -37,13 +37,13 @@ public class BStatsManager {
     }
 
     public boolean isEnabled() {
-        return plugin.getConfig().getBoolean("stats.bstats-enabled", true);
+        return plugin.getConfigManager().getSettings().bstats;
     }
 
     private void setupCharts() {
         // 存储类型统计
         metrics.addCustomChart(new SimplePie("storage_type", () -> {
-            return plugin.getConfig().getString("storage.type", "yaml");
+            return plugin.getDataManager().getStorageType();
         }));
 
         // 挂机池数量统计
@@ -53,13 +53,7 @@ public class BStatsManager {
 
         // 在线玩家数统计（在挂机池中的）
         metrics.addCustomChart(new SingleLineChart("afk_players", () -> {
-            int count = 0;
-            for (var playerData : plugin.getDataManager().getAllPlayerData()) {
-                if (playerData.isAfk()) {
-                    count++;
-                }
-            }
-            return count;
+            return plugin.getPondManager().getTotalTrackedPlayers();
         }));
 
         // 是否启用经验奖励
@@ -100,7 +94,7 @@ public class BStatsManager {
 
         // 是否使用 MySQL
         metrics.addCustomChart(new SimplePie("use_mysql", () -> {
-            String type = plugin.getConfig().getString("storage.type", "yaml");
+            String type = plugin.getDataManager().getStorageType();
             return type.equalsIgnoreCase("mysql") ? "是" : "否";
         }));
 

@@ -54,7 +54,7 @@ public final class YiyunAFKpondAPI {
                 minX, minY, minZ, maxX, maxY, maxZ);
         if (pond != null) {
             plugin.getPondManager().savePonds(true);
-            plugin.getRewardManager().startPoolRewardTasks(pond);
+            plugin.rescanPlayersInPonds();
         }
         return pond;
     }
@@ -62,8 +62,6 @@ public final class YiyunAFKpondAPI {
     public boolean deletePond(String pondId) {
         Pond pond = plugin.getPondManager().getPond(pondId);
         if (pond == null) return false;
-
-        plugin.getRewardManager().stopPoolRewardTasks(pond);
 
         boolean deleted = plugin.getPondManager().deletePond(pondId);
         if (deleted) {
@@ -78,11 +76,6 @@ public final class YiyunAFKpondAPI {
         if (pond == null) return false;
         pond.setEnabled(!pond.isEnabled());
         plugin.getPondManager().savePonds(true);
-        if (pond.isEnabled()) {
-            plugin.getRewardManager().startPoolRewardTasks(pond);
-        } else {
-            plugin.getRewardManager().stopPoolRewardTasks(pond);
-        }
         plugin.rescanPlayersInPonds();
         return pond.isEnabled();
     }
@@ -207,15 +200,17 @@ public final class YiyunAFKpondAPI {
         if (!canEnter) {
             pd.setAfk(false);
             pd.setCurrentPondId(null);
+            plugin.getRewardManager().endSession(player.getUniqueId());
             plugin.getUiManager().unregisterPlayerForUpdate(player);
-            plugin.getDataManager().queuePlayerDataSave(pd);
+            plugin.getDataManager().markDirty(pd);
             return;
         }
 
         pd.setAfk(true);
         pd.setCurrentPondId(pondId);
         plugin.getPondManager().addPlayerToPool(pondId, player.getUniqueId());
-        plugin.getDataManager().queuePlayerDataSave(pd);
+        plugin.getRewardManager().beginSession(player.getUniqueId(), pondId, null);
+        plugin.getDataManager().markDirty(pd);
         plugin.getUiManager().registerPlayerForUpdate(player);
     }
 
@@ -226,7 +221,8 @@ public final class YiyunAFKpondAPI {
             plugin.getPondManager().removePlayerFromAllPools(player.getUniqueId());
             pd.setAfk(false);
             pd.setCurrentPondId(null);
-            plugin.getDataManager().queuePlayerDataSave(pd);
+            plugin.getRewardManager().endSession(player.getUniqueId());
+            plugin.getDataManager().markDirty(pd);
             plugin.getUiManager().unregisterPlayerForUpdate(player);
         }
     }
@@ -235,12 +231,17 @@ public final class YiyunAFKpondAPI {
         PlayerData pd = getPlayerDataSafely(player);
         if (pd != null) {
             pd.resetDailyData();
-            plugin.getDataManager().queuePlayerDataSave(pd);
+            plugin.getDataManager().markDirty(pd);
             plugin.getUiManager().markDirty(player);
         }
     }
 
     // ==================== 全局查询 ====================
+
+    /** 玩家距离下一次奖励还有多少秒；不在挂机池中返回 -1。（1.1.0 新增） */
+    public long getSecondsUntilNextReward(Player player) {
+        return player == null ? -1 : plugin.getRewardManager().getSecondsUntilNextReward(player.getUniqueId());
+    }
 
     public List<Player> getAllAfkPlayers() {
         List<Player> afkPlayers = new ArrayList<>();
@@ -263,21 +264,21 @@ public final class YiyunAFKpondAPI {
     // ==================== 服务器限制 ====================
 
     public long getServerExpDailyLimit() {
-        return plugin.getConfig().getLong("server-limits.total-exp-daily", 0);
+        return plugin.getConfigManager().getSettings().serverExpLimit;
     }
 
     public double getServerMoneyDailyLimit() {
-        return plugin.getConfig().getDouble("server-limits.total-money-daily", 0.0);
+        return plugin.getConfigManager().getSettings().serverMoneyLimit;
     }
 
     public double getServerPointDailyLimit() {
-        return plugin.getConfig().getDouble("server-limits.total-point-daily", 0.0);
+        return plugin.getConfigManager().getSettings().serverPointLimit;
     }
 
     // ==================== 插件信息 ====================
 
     public String getPluginVersion() {
-        return plugin.getDescription().getVersion();
+        return plugin.getPluginMeta().getVersion();
     }
 
     public boolean isDebugMode() {

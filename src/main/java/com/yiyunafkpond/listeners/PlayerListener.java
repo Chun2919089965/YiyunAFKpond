@@ -2,11 +2,10 @@ package com.yiyunafkpond.listeners;
 
 import com.tcoded.folialib.wrapper.task.WrappedTask;
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.config.Settings;
 import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
-import com.yiyunafkpond.util.ColorUtil;
-import net.kyori.adventure.title.Title;
-import net.kyori.adventure.text.Component;
+import com.yiyunafkpond.reward.RewardSession;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -14,156 +13,137 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
-import org.bukkit.event.player.*;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.inventory.ItemStack;
 import org.spigotmc.event.entity.EntityDismountEvent;
 import org.spigotmc.event.entity.EntityMountEvent;
 
-import java.time.Duration;
-import java.util.*;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * 玩家进出挂机池的状态机。
+ * <p>
+ * 移动、传送、骑乘/坐下、死亡、换世界和每秒一次的位置校正，全部汇总到
+ * {@link #syncPlayerPondState} 这一个入口，保证"玩家数据 / 池内名单 / 同 IP 索引 / 奖励计时"
+ * 四份状态始终一致。
+ */
 public class PlayerListener implements Listener {
     private final YiyunAFKpond plugin;
-    
-    private boolean titleEnabled;
-    private String enterTitle;
-    private String enterSubtitle;
-    private String leaveTitle;
-    private String leaveSubtitle;
-    private Duration titleFadeIn;
-    private Duration titleStay;
-    private Duration titleFadeOut;
     private WrappedTask presenceReconciliationTask;
     private final Map<UUID, Long> delayedSyncGenerations = new ConcurrentHashMap<>();
     private final Map<UUID, Location> internalTeleportTargets = new ConcurrentHashMap<>();
     private final Map<UUID, Location> pendingMountReturns = new ConcurrentHashMap<>();
-    private final AtomicLong delayedSyncSequence = new AtomicLong();
+    private final Map<UUID, PendingLeave> pendingLeaves = new ConcurrentHashMap<>();
+    private final AtomicLong sequence = new AtomicLong();
 
     private enum SyncResult {
-        SYNCHRONIZED,
-        DENIED_PERMISSION,
-        DENIED_IP;
+        SYNCHRONIZED, DENIED_PERMISSION, DENIED_IP;
 
         private boolean isDenied() {
             return this != SYNCHRONIZED;
         }
     }
-    
-    public PlayerListener(YiyunAFKpond plugin) {
-        this.plugin = plugin;
-        reloadTitleSettings();
+
+    /** 离开后的宽限期：期间回到同一个池不提示，奖励计时继续。 */
+    private record PendingLeave(String pondId, RewardSession session, long id, boolean announce) {
     }
 
-    public void reloadTitleSettings() {
-        this.titleEnabled = plugin.getConfig().getBoolean("display.title.enabled", true);
-        this.enterTitle = plugin.getConfig().getString("display.title.enter-title", "&#87CEEB欢迎来到 &#B0E0E6{pool_name}");
-        this.enterSubtitle = plugin.getConfig().getString("display.title.enter-subtitle", "&#ADD8E6享受您的挂机时光~");
-        this.leaveTitle = plugin.getConfig().getString("display.title.leave-title", "&#87CEEB感谢光临");
-        this.leaveSubtitle = plugin.getConfig().getString("display.title.leave-subtitle", "&#ADD8E6期待下次再见~");
-        
-        int fadeIn = plugin.getConfig().getInt("display.title.fade-in", 10);
-        int stay = plugin.getConfig().getInt("display.title.stay", 40);
-        int fadeOut = plugin.getConfig().getInt("display.title.fade-out", 10);
-        this.titleFadeIn = Duration.ofMillis(fadeIn * 50L);
-        this.titleStay = Duration.ofMillis(stay * 50L);
-        this.titleFadeOut = Duration.ofMillis(fadeOut * 50L);
+    public PlayerListener(YiyunAFKpond plugin) {
+        this.plugin = plugin;
     }
-    
+
+    /** 1.1.0 起标题设置统一由 Settings 读取，保留方法兼容旧调用。 */
+    public void reloadTitleSettings() {
+    }
+
+    // ==================== 登录 / 退出 ====================
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onAsyncPreLogin(AsyncPlayerPreLoginEvent event) {
+        if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
+        plugin.getDataManager().preload(event.getUniqueId());
+    }
+
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         plugin.getDataManager().getOrCreatePlayerData(player);
-        schedulePresenceSync(player, 2L, false, null);
-        plugin.debug("玩家 " + player.getName() + " 已加入服务器，已初始化数据!");
+        schedulePresenceSync(player, 2L, true, null);
     }
-    
+
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(uuid);
 
-        // 只读已加载数据；removePlayerData 会在末尾统一保存，这里不重复写盘
-        PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(uuid);
-
-        String currentPondId = null;
-        if (playerData != null) {
-            currentPondId = playerData.getCurrentPondId();
-        }
-        
         plugin.getUiManager().onPlayerQuit(player);
-        if (plugin.getRewardManager() != null) {
-            plugin.getRewardManager().cleanupPlayerData(uuid);
-        }
+        if (plugin.getRewardManager() != null) plugin.getRewardManager().cleanupPlayerData(uuid);
         plugin.getSecurityManager().onPlayerQuit(uuid);
         plugin.getPondManager().removePlayerFromAllPools(uuid);
         plugin.getSelectionManager().cancelParticleRender(player);
         delayedSyncGenerations.remove(uuid);
         internalTeleportTargets.remove(uuid);
         pendingMountReturns.remove(uuid);
-        
-        if (currentPondId != null && playerData != null) {
-            Pond pond = plugin.getPondManager().getPond(currentPondId);
-            if (pond != null) {
-                playerData.setCurrentPondId(null);
-                playerData.setAfk(false);
-            }
+        pendingLeaves.remove(uuid);
+
+        if (data != null) {
+            data.setCurrentPondId(null);
+            data.setAfk(false);
         }
-        
         plugin.getDataManager().removePlayerData(uuid);
-        plugin.debug("玩家 " + player.getName() + " 已离开服务器，数据已保存!");
     }
-    
-    @EventHandler
+
+    // ==================== 位置变化 ====================
+
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
     public void onPlayerMove(PlayerMoveEvent event) {
         Player player = event.getPlayer();
         if (pendingMountReturns.containsKey(player.getUniqueId())) return;
-        Location from = event.getFrom();
-        Location to = event.getTo();
-        
-        if (!hasBlockPositionChanged(from, to)) return;
-        
-        syncPlayerPondState(player, to, true, event, true);
+        if (!hasBlockPositionChanged(event.getFrom(), event.getTo())) return;
+        syncPlayerPondState(player, event.getTo(), true, event, true);
     }
-    
-    @EventHandler
+
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
     public void onPlayerTeleport(PlayerTeleportEvent event) {
         Player player = event.getPlayer();
-        Location from = event.getFrom();
-        Location to = event.getTo();
-
-        boolean internalTeleport = consumeInternalTeleport(player, to);
-        if (!internalTeleport) {
+        boolean internal = consumeInternalTeleport(player, event.getTo());
+        if (!internal) {
             plugin.getSecurityManager().handlePlayerTeleport(event);
         }
-
         if (event.isCancelled()) return;
 
-        // redirect 拦截模式会改写目的地，必须重新读取事件的目标位置
-        Location effectiveTo = event.getTo();
-        if (!hasBlockPositionChanged(from, effectiveTo)) return;
+        // redirect 模式可能改写了目的地，重新读取
+        Location to = event.getTo();
+        if (!hasBlockPositionChanged(event.getFrom(), to)) return;
 
-        SyncResult result = syncPlayerPondState(player, effectiveTo, !internalTeleport, event, true);
+        SyncResult result = syncPlayerPondState(player, to, true, event, true);
         if (result.isDenied() || event.isCancelled()) return;
-
-        // 在传送完成后使用玩家实体调度器复核，兼容 Folia 并防御其他插件后续取消事件。
+        // 传送完成后复核一次，兼容 Folia 以及其他插件随后取消传送的情况
         schedulePresenceSync(player, 2L, false, null);
     }
-    
+
     @EventHandler
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
-        PlayerData playerData = plugin.getDataManager().getOrCreatePlayerData(player);
-        
-        String currentPondId = playerData.getCurrentPondId();
-        if (currentPondId != null) {
-            handlePlayerLeavePool(player, currentPondId, playerData, false);
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        if (data != null && data.getCurrentPondId() != null) {
+            handleLeave(player, data.getCurrentPondId(), data, false);
         }
     }
-    
+
     @EventHandler
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         schedulePresenceSync(event.getPlayer(), 2L, true, null);
@@ -171,8 +151,7 @@ public class PlayerListener implements Listener {
 
     @EventHandler
     public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
-        Player player = event.getPlayer();
-        schedulePresenceSync(player, 1L, true, null);
+        schedulePresenceSync(event.getPlayer(), 1L, true, null);
     }
 
     @EventHandler(ignoreCancelled = true, priority = EventPriority.MONITOR)
@@ -193,70 +172,60 @@ public class PlayerListener implements Listener {
     @EventHandler
     public void onPlayerInteract(PlayerInteractEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) return;
-        
         Player player = event.getPlayer();
-        ItemStack item = player.getInventory().getItemInMainHand();
-        
-        if (!plugin.getSelectionManager().isSelectionTool(item)) return;
-        
+        if (!plugin.getSelectionManager().isSelectionTool(player.getInventory().getItemInMainHand())) return;
+
         Action action = event.getAction();
-        
         if (action != Action.LEFT_CLICK_BLOCK && action != Action.RIGHT_CLICK_BLOCK) return;
-        
         event.setCancelled(true);
         event.setUseInteractedBlock(org.bukkit.event.Event.Result.DENY);
-        
         if (event.getClickedBlock() == null) return;
-        
-        Location location = event.getClickedBlock().getLocation().add(0.5, 0, 0.5);
-        
+        if (!player.hasPermission("yiyunafkpond.admin.select")) return;
+
+        Location location = event.getClickedBlock().getLocation();
         if (action == Action.LEFT_CLICK_BLOCK) {
             plugin.getSelectionManager().setFirstPoint(player, location);
-        } else if (action == Action.RIGHT_CLICK_BLOCK) {
+        } else {
             plugin.getSelectionManager().setSecondPoint(player, location);
         }
     }
-    
+
     private boolean hasBlockPositionChanged(Location from, Location to) {
         if (to == null) return false;
         if (!Objects.equals(from.getWorld(), to.getWorld())) return true;
-        return from.getBlockX() != to.getBlockX() ||
-               from.getBlockY() != to.getBlockY() ||
-               from.getBlockZ() != to.getBlockZ();
+        return from.getBlockX() != to.getBlockX()
+                || from.getBlockY() != to.getBlockY()
+                || from.getBlockZ() != to.getBlockZ();
     }
-    
-    /**
-     * 按玩家最终位置修正挂机池状态。该方法是移动、传送、骑乘和周期自愈的唯一入口。
-     */
+
+    // ==================== 状态同步 ====================
+
+    /** 按玩家当前位置修正挂机池状态（位置校正、重载后重扫都走这里）。 */
     public void reconcilePlayerPondState(Player player, boolean sendMessage) {
         if (player == null || !player.isOnline() || !plugin.isPondsLoaded()) return;
         if (pendingMountReturns.containsKey(player.getUniqueId())) return;
         syncPlayerPondState(player, player.getLocation(), sendMessage, null, false);
     }
 
-    private SyncResult syncPlayerPondState(Player player, Location targetLocation,
-                                           boolean sendMessage, Cancellable cancellableEvent,
-                                           boolean preserveCurrentStateOnDenial) {
+    private SyncResult syncPlayerPondState(Player player, Location target, boolean sendMessage,
+                                           Cancellable event, boolean keepStateOnDenial) {
         if (!plugin.isPondsLoaded()) return SyncResult.SYNCHRONIZED;
-        PlayerData playerData = plugin.getDataManager().getOrCreatePlayerData(player);
-        String storedPondId = playerData.getCurrentPondId();
-        boolean hasCompleteState = playerData.isAfk() && storedPondId != null;
-        Pond currentPond = hasCompleteState ? plugin.getPondManager().getPond(storedPondId) : null;
+        PlayerData data = plugin.getDataManager().getOrCreatePlayerData(player);
+        String storedPondId = data.getCurrentPondId();
+        boolean complete = data.isAfk() && storedPondId != null;
+        Pond storedPond = complete ? plugin.getPondManager().getPond(storedPondId) : null;
 
-        // 修复重载或异常中断留下的半状态，防止一个玩家同时残留在多个池的索引中。
-        if (!hasCompleteState && (playerData.isAfk() || storedPondId != null)) {
-            clearInvalidPresence(player, playerData, storedPondId);
-            storedPondId = null;
-        } else if (hasCompleteState && currentPond == null) {
-            clearInvalidPresence(player, playerData, storedPondId);
+        // 修复重载或异常中断留下的半状态
+        if ((!complete && (data.isAfk() || storedPondId != null)) || (complete && storedPond == null)) {
+            clearInvalidPresence(player, data, storedPondId);
             storedPondId = null;
         }
 
-        Pond targetPond = plugin.getPondManager().getPondByLocation(targetLocation);
+        Pond targetPond = plugin.getPondManager().resolvePondFor(player, target);
 
         if (targetPond == null) {
             if (storedPondId != null) {
-                handlePlayerLeavePool(player, storedPondId, playerData, sendMessage);
+                handleLeave(player, storedPondId, data, sendMessage);
             } else {
                 plugin.getSecurityManager().onPlayerQuit(player.getUniqueId());
                 plugin.getPondManager().removePlayerFromAllPools(player.getUniqueId());
@@ -265,163 +234,141 @@ public class PlayerListener implements Listener {
         }
 
         if (targetPond.getId().equals(storedPondId)) {
-            if (!plugin.getSecurityManager().canPlayerEnterPool(player, targetPond)) {
-                handlePlayerLeavePool(player, storedPondId, playerData, false);
-                denyEntry(player, SyncResult.DENIED_PERMISSION, sendMessage, cancellableEvent);
-                return SyncResult.DENIED_PERMISSION;
+            SyncResult access = checkEntryAccess(player, targetPond);
+            if (access.isDenied()) {
+                handleLeave(player, storedPondId, data, false);
+                denyEntry(player, targetPond, access, sendMessage, event);
+                return access;
             }
-            if (!plugin.getSecurityManager().tryRegisterPlayerInPool(player, targetPond)) {
-                handlePlayerLeavePool(player, storedPondId, playerData, false);
-                denyEntry(player, SyncResult.DENIED_IP, sendMessage, cancellableEvent);
-                return SyncResult.DENIED_IP;
-            }
-
-            // 状态相同但索引可能在热重载时被清空，按需自愈且不重复提示。
+            // 状态相同但索引可能在重载时被清空，静默修复
             if (!plugin.getPondManager().isPlayerTracked(targetPond.getId(), player.getUniqueId())) {
                 plugin.getPondManager().addPlayerToPool(targetPond.getId(), player.getUniqueId());
                 plugin.getUiManager().registerPlayerForUpdate(player);
             }
+            if (plugin.getRewardManager() != null && plugin.getRewardManager().getSession(player.getUniqueId()) == null) {
+                plugin.getRewardManager().beginSession(player.getUniqueId(), targetPond.getId(), null);
+            }
             return SyncResult.SYNCHRONIZED;
         }
 
-        SyncResult accessResult = checkEntryAccess(player, targetPond);
-        if (accessResult.isDenied()) {
-            if (!preserveCurrentStateOnDenial && storedPondId != null) {
-                handlePlayerLeavePool(player, storedPondId, playerData, false);
+        SyncResult access = checkEntryAccess(player, targetPond);
+        if (access.isDenied()) {
+            if (!keepStateOnDenial && storedPondId != null) {
+                handleLeave(player, storedPondId, data, false);
             }
-            denyEntry(player, accessResult, sendMessage, cancellableEvent);
-            return accessResult;
+            denyEntry(player, targetPond, access, sendMessage, event);
+            return access;
         }
 
         if (storedPondId == null) {
-            handlePlayerEnterPool(player, targetPond, playerData, sendMessage);
+            handleEnter(player, targetPond, data, sendMessage);
         } else {
-            Pond storedPond = plugin.getPondManager().getPond(storedPondId);
-            if (storedPond == null) {
-                clearInvalidPresence(player, playerData, storedPondId);
-                handlePlayerEnterPool(player, targetPond, playerData, sendMessage);
-            } else {
-                handlePlayerSwitchPool(player, storedPond, targetPond, playerData, sendMessage);
-            }
+            handleSwitch(player, plugin.getPondManager().getPond(storedPondId), targetPond, data, sendMessage);
         }
         return SyncResult.SYNCHRONIZED;
     }
 
     private SyncResult checkEntryAccess(Player player, Pond pond) {
-        if (!plugin.getSecurityManager().canPlayerEnterPool(player, pond)) {
-            return SyncResult.DENIED_PERMISSION;
-        }
-        if (!plugin.getSecurityManager().tryRegisterPlayerInPool(player, pond)) {
-            return SyncResult.DENIED_IP;
-        }
+        if (!plugin.getSecurityManager().canPlayerEnterPool(player, pond)) return SyncResult.DENIED_PERMISSION;
+        if (!plugin.getSecurityManager().tryRegisterPlayerInPool(player, pond)) return SyncResult.DENIED_IP;
         return SyncResult.SYNCHRONIZED;
     }
 
-    private void denyEntry(Player player, SyncResult result, boolean sendMessage,
-                           Cancellable cancellableEvent) {
+    private void denyEntry(Player player, Pond pond, SyncResult result, boolean sendMessage, Cancellable event) {
         if (sendMessage) {
-            String message = result == SyncResult.DENIED_IP
-                    ? plugin.getSecurityManager().getIpLimitMessage()
-                    : plugin.getLanguageManager().getMessage("player.no-permission");
-            plugin.sendPlayerMessage(player, message);
+            String key = result == SyncResult.DENIED_IP ? "pond.ip-limited" : "pond.no-permission";
+            plugin.getLanguageManager().send(player, key, "pool_name", pond.getName(), "pool_id", pond.getId());
         }
-        if (cancellableEvent != null) cancellableEvent.setCancelled(true);
+        if (event != null) event.setCancelled(true);
     }
 
-    private void clearInvalidPresence(Player player, PlayerData playerData, String pondId) {
-        playerData.setCurrentPondId(null);
-        playerData.setAfk(false);
+    private void clearInvalidPresence(Player player, PlayerData data, String pondId) {
+        data.setCurrentPondId(null);
+        data.setAfk(false);
         plugin.getSecurityManager().onPlayerQuit(player.getUniqueId());
         plugin.getPondManager().removePlayerFromAllPools(player.getUniqueId());
         plugin.getUiManager().unregisterPlayerForUpdate(player);
-        plugin.getDataManager().queuePlayerDataSave(playerData);
-        if (pondId != null) {
-            plugin.debug(player.getName(), "已清理无效挂机池状态: pondId=" + pondId);
-        }
+        if (plugin.getRewardManager() != null) plugin.getRewardManager().endSession(player.getUniqueId());
+        if (pondId != null) plugin.debug(player.getName(), "已清理无效的挂机池状态: " + pondId);
     }
-    
-    private void handlePlayerEnterPool(Player player, Pond pond, PlayerData playerData, boolean sendMessage) {
-        playerData.setCurrentPondId(pond.getId());
-        playerData.setAfk(true);
 
+    private void handleEnter(Player player, Pond pond, PlayerData data, boolean sendMessage) {
+        UUID uuid = player.getUniqueId();
+        PendingLeave pending = pendingLeaves.remove(uuid);
+        boolean resumed = pending != null && pending.pondId().equals(pond.getId());
+
+        data.setCurrentPondId(pond.getId());
+        data.setAfk(true);
         plugin.getSecurityManager().onPlayerEnterPool(player, pond.getId());
-        plugin.getPondManager().addPlayerToPool(pond.getId(), player.getUniqueId());
+        plugin.getPondManager().addPlayerToPool(pond.getId(), uuid);
+        if (plugin.getRewardManager() != null) {
+            plugin.getRewardManager().beginSession(uuid, pond.getId(), resumed ? pending.session() : null);
+        }
         plugin.getUiManager().registerPlayerForUpdate(player);
-        plugin.getDataManager().queuePlayerDataSave(playerData);
-        
-        if (sendMessage) {
-            plugin.sendPlayerMessage(player, pond.getEnterMessage());
+        plugin.getDataManager().markDirty(data);
 
-            if (titleEnabled) {
-                showTitle(player, pond, enterTitle, enterSubtitle);
-            }
+        if (resumed) {
+            plugin.debug(player.getName(), "宽限时间内回到 " + pond.getId() + "，继续之前的计时");
+        } else if (sendMessage) {
+            plugin.getUiManager().showEnter(player, pond);
         }
     }
 
-    private void handlePlayerLeavePool(Player player, String pondId, PlayerData playerData, boolean sendMessage) {
-        playerData.setCurrentPondId(null);
-        playerData.setAfk(false);
-
+    private void handleLeave(Player player, String pondId, PlayerData data, boolean sendMessage) {
+        UUID uuid = player.getUniqueId();
+        data.setCurrentPondId(null);
+        data.setAfk(false);
         plugin.getSecurityManager().onPlayerLeavePool(player, pondId);
-        plugin.getPondManager().removePlayerFromPool(pondId, player.getUniqueId());
+        plugin.getPondManager().removePlayerFromPool(pondId, uuid);
         plugin.getUiManager().unregisterPlayerForUpdate(player);
-        plugin.getDataManager().queuePlayerDataSave(playerData);
+        plugin.getDataManager().markDirty(data);
+        RewardSession session = plugin.getRewardManager() != null ? plugin.getRewardManager().endSession(uuid) : null;
 
-        if (sendMessage) {
-            Pond pond = plugin.getPondManager().getPond(pondId);
-            if (pond != null) {
-                plugin.sendPlayerMessage(player, pond.getLeaveMessage());
-
-                if (titleEnabled) {
-                    showTitle(player, pond, leaveTitle, leaveSubtitle);
-                }
-            }
+        Pond pond = plugin.getPondManager().getPond(pondId);
+        long graceSeconds = plugin.getConfigManager().getSettings().leaveGraceSeconds;
+        if (graceSeconds <= 0 || pond == null) {
+            if (sendMessage && pond != null) plugin.getUiManager().showLeave(player, pond);
+            return;
         }
-    }
 
-    private void handlePlayerSwitchPool(Player player, Pond oldPond, Pond newPond, PlayerData playerData, boolean sendMessage) {
-        playerData.setCurrentPondId(newPond.getId());
-
-        plugin.getSecurityManager().onPlayerSwitchPool(player, oldPond.getId(), newPond.getId());
-        plugin.getPondManager().removePlayerFromPool(oldPond.getId(), player.getUniqueId());
-        plugin.getPondManager().addPlayerToPool(newPond.getId(), player.getUniqueId());
-        plugin.getDataManager().queuePlayerDataSave(playerData);
-
-        if (sendMessage) {
-            plugin.sendPlayerMessage(player, oldPond.getLeaveMessage());
-            plugin.sendPlayerMessage(player, newPond.getEnterMessage());
-
-            if (titleEnabled) {
-                showTitle(player, oldPond, leaveTitle, leaveSubtitle);
-                showTitle(player, newPond, enterTitle, enterSubtitle);
+        // 宽限期内先不提示；回到同一个池则什么都不发生，否则到期后再提示离开
+        PendingLeave pending = new PendingLeave(pondId, session, sequence.incrementAndGet(), sendMessage);
+        pendingLeaves.put(uuid, pending);
+        plugin.getSchedulerManager().getAdapter().runAtEntityLater(player, () -> {
+            if (!pendingLeaves.remove(uuid, pending)) return;
+            if (pending.announce() && player.isOnline()) {
+                Pond current = plugin.getPondManager().getPond(pondId);
+                if (current != null) plugin.getUiManager().showLeave(player, current);
             }
-        }
+        }, graceSeconds * 20L);
     }
 
-    private void showTitle(Player player, Pond pond, String titleTemplate, String subtitleTemplate) {
-        String title = ColorUtil.replacePlaceholders(titleTemplate, "{pool_name}", pond.getName());
-        String subtitle = ColorUtil.replacePlaceholders(subtitleTemplate, "{pool_name}", pond.getName());
-
-        Component titleComp = ColorUtil.parseToComponent(title);
-        Component subtitleComp = ColorUtil.parseToComponent(subtitle);
-
-        Title.Times times = Title.Times.times(titleFadeIn, titleStay, titleFadeOut);
-        player.showTitle(Title.title(titleComp, subtitleComp, times));
+    private void handleSwitch(Player player, Pond oldPond, Pond newPond, PlayerData data, boolean sendMessage) {
+        UUID uuid = player.getUniqueId();
+        pendingLeaves.remove(uuid);
+        data.setCurrentPondId(newPond.getId());
+        data.setAfk(true);
+        plugin.getSecurityManager().onPlayerSwitchPool(player, oldPond != null ? oldPond.getId() : null, newPond.getId());
+        if (oldPond != null) plugin.getPondManager().removePlayerFromPool(oldPond.getId(), uuid);
+        plugin.getPondManager().addPlayerToPool(newPond.getId(), uuid);
+        if (plugin.getRewardManager() != null) plugin.getRewardManager().beginSession(uuid, newPond.getId(), null);
+        plugin.getUiManager().registerPlayerForUpdate(player);
+        plugin.getDataManager().markDirty(data);
+        if (sendMessage) plugin.getUiManager().showEnter(player, newPond);
     }
+
+    // ==================== 周期校正 ====================
 
     public void startPresenceReconciliation() {
         stopPresenceReconciliation();
-        long intervalSeconds = Math.max(1L,
-                plugin.getConfig().getLong("core.presence-reconcile-interval", 1L));
-        long intervalTicks = intervalSeconds * 20L;
-
+        Settings settings = plugin.getConfigManager().getSettings();
         presenceReconciliationTask = plugin.getSchedulerManager().getAdapter().runSyncRepeating(() -> {
             if (!plugin.isPondsLoaded()) return;
             for (Player player : plugin.getServer().getOnlinePlayers()) {
-                plugin.getSchedulerManager().getAdapter().runAtEntity(player,
+                plugin.getSchedulerManager().getAdapter().runForEntity(player,
                         () -> reconcilePlayerPondState(player, false));
             }
-        }, intervalTicks, intervalTicks);
+        }, settings.checkIntervalTicks, settings.checkIntervalTicks);
     }
 
     public void stopPresenceReconciliation() {
@@ -434,44 +381,36 @@ public class PlayerListener implements Listener {
         pendingMountReturns.clear();
     }
 
-    private void schedulePresenceSync(Player player, long delayTicks, boolean sendMessage,
-                                      Location deniedReturnLocation) {
+    private void schedulePresenceSync(Player player, long delayTicks, boolean sendMessage, Location deniedReturn) {
         UUID uuid = player.getUniqueId();
-        long generation = delayedSyncSequence.incrementAndGet();
+        long generation = sequence.incrementAndGet();
         delayedSyncGenerations.put(uuid, generation);
         plugin.getSchedulerManager().getAdapter().runAtEntityLater(player, () -> {
-            if (deniedReturnLocation != null) {
-                pendingMountReturns.remove(uuid, deniedReturnLocation);
-            }
+            if (deniedReturn != null) pendingMountReturns.remove(uuid, deniedReturn);
             if (!Objects.equals(delayedSyncGenerations.get(uuid), generation)) return;
             delayedSyncGenerations.remove(uuid, generation);
             if (!player.isOnline() || !plugin.isPondsLoaded()) return;
 
-            SyncResult result = syncPlayerPondState(player, player.getLocation(), sendMessage, null,
-                    deniedReturnLocation != null);
-            if (result.isDenied() && deniedReturnLocation != null) {
-                rollbackDeniedMount(player, deniedReturnLocation);
+            SyncResult result = syncPlayerPondState(player, player.getLocation(), sendMessage, null, deniedReturn != null);
+            if (result.isDenied() && deniedReturn != null) {
+                rollbackDeniedMount(player, deniedReturn);
             }
         }, delayTicks);
     }
 
+    /** 无权限的玩家坐进了受限池的座位：让他站起来并送回原处。 */
     private void rollbackDeniedMount(Player player, Location returnLocation) {
-        if (player.isInsideVehicle()) {
-            player.leaveVehicle();
-        }
+        if (player.isInsideVehicle()) player.leaveVehicle();
         if (returnLocation.getWorld() == null) return;
-
         UUID uuid = player.getUniqueId();
         Location target = returnLocation.clone();
         internalTeleportTargets.put(uuid, target);
-        plugin.getSchedulerManager().getAdapter().teleportAsync(player, target)
-                .whenComplete((success, error) -> {
-                    internalTeleportTargets.remove(uuid, target);
-                    if (error != null || !Boolean.TRUE.equals(success)) {
-                        plugin.getSchedulerManager().getAdapter().runAtEntity(player,
-                                () -> reconcilePlayerPondState(player, false));
-                    }
-                });
+        plugin.getSchedulerManager().getAdapter().teleportAsync(player, target).whenComplete((success, error) -> {
+            internalTeleportTargets.remove(uuid, target);
+            if (error != null || !Boolean.TRUE.equals(success)) {
+                plugin.getSchedulerManager().getAdapter().runForEntity(player, () -> reconcilePlayerPondState(player, false));
+            }
+        });
     }
 
     private boolean consumeInternalTeleport(Player player, Location to) {
@@ -483,13 +422,12 @@ public class PlayerListener implements Listener {
         return internalTeleportTargets.remove(uuid, expected);
     }
 
-    /** 登记一次插件自身发起的传送（如 /yafk tp），使其免于传送拦截与拦截提示。 */
+    /** 登记一次插件自身发起的传送（如 /yafk tp），使其免于传送拦截。 */
     public void markInternalTeleport(Player player, Location target) {
         if (target == null) return;
         internalTeleportTargets.put(player.getUniqueId(), target.clone());
     }
 
-    /** 清理已登记的内部传送标记；传送事件消费失败时由调用方兜底移除。 */
     public void clearInternalTeleport(Player player, Location target) {
         if (target == null) return;
         internalTeleportTargets.remove(player.getUniqueId(), target);

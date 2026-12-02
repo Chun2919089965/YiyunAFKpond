@@ -1,41 +1,91 @@
 package com.yiyunafkpond.commands;
 
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.config.LanguageManager;
 import com.yiyunafkpond.pond.Pond;
+import com.yiyunafkpond.reward.item.ItemRewardSettings;
+import com.yiyunafkpond.util.DurationParser;
+import com.yiyunafkpond.util.NumberRange;
+import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 
-public class InfoCommand implements SubCommand {
-    private final YiyunAFKpond plugin;
-    public InfoCommand(YiyunAFKpond plugin) { this.plugin = plugin; }
-    @Override public String getName() { return "info"; }
-    @Override public String getDescription() { return "查看挂机池信息"; }
-    @Override public String getUsage() { return "info <池ID>"; }
-    @Override public String getPermission() { return "yiyunafkpond.admin.info"; }
-    @Override public boolean isPlayerOnly() { return false; }
-    
+import java.util.List;
+
+/** 挂机池信息面板。 */
+public class InfoCommand extends BaseCommand {
+    public InfoCommand(YiyunAFKpond plugin) {
+        super(plugin, "info", "yiyunafkpond.admin.info", "pond", false);
+    }
+
     @Override
     public boolean execute(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD用法：/yafk info <池ID>");
+            usage(sender);
             return true;
         }
-        String pondId = args[1];
-        Pond pond = plugin.getPondManager().getPond(pondId);
-        if (pond == null) {
-            plugin.sendPlayerMessage(sender, "&#6CA6CD未找到指定的挂机池！");
-            return true;
-        }
-        plugin.sendPlayerMessage(sender, "&#87CEEB=== 挂机池信息 ===");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5ID: &#B0E0E6" + pond.getId());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5名称: &#B0E0E6" + pond.getName());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5状态: &#B0E0E6" + (pond.isEnabled() ? "启用" : "禁用"));
-        plugin.sendPlayerMessage(sender, "&#5B9BD5世界: &#B0E0E6" + pond.getWorldName());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5位置: &#B0E0E6X:" + pond.getMinX() + "-" + pond.getMaxX() + ", Y:" + pond.getMinY() + "-" + pond.getMaxY() + ", Z:" + pond.getMinZ() + "-" + pond.getMaxZ());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5大小: &#B0E0E6" + pond.getSize() + " 方块");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5玩家数量: &#B0E0E6" + plugin.getPondManager().getPlayersInPond(pond).size());
-        plugin.sendPlayerMessage(sender, "&#5B9BD5经验间隔: &#B0E0E6" + pond.getExpInterval() + " 秒");
-        plugin.sendPlayerMessage(sender, "&#5B9BD5金币间隔: &#B0E0E6" + pond.getMoneyInterval() + " 秒");
-        plugin.sendPlayerMessage(sender, "&#87CEEB================");
+        Pond pond = requirePond(sender, args[1]);
+        if (pond == null) return true;
+
+        String status = pond.getWorld() == null ? lang().raw("command.list.status-unloaded")
+                : lang().raw(pond.isEnabled() ? "common.enabled" : "common.disabled");
+        Location entry = pond.getTeleportEntryPoint();
+        lang().sendLines(sender, "command.info.lines",
+                "id", pond.getId(),
+                "pool_name", pond.getName(),
+                "status", status,
+                "online", plugin.getPondManager().getTrackedPlayerCount(pond.getId()),
+                "world", pond.getWorldName(),
+                "min", pond.getMinX() + ", " + pond.getMinY() + ", " + pond.getMinZ(),
+                "max", pond.getMaxX() + ", " + pond.getMaxY() + ", " + pond.getMaxZ(),
+                "size", pond.getSize(),
+                "permission", pond.getRequiredPermission() != null ? pond.getRequiredPermission() : lang().raw("command.info.no-permission"),
+                "entry", entry != null ? String.format("%.1f, %.1f, %.1f", entry.getX(), entry.getY(), entry.getZ()) : lang().raw("common.none"),
+                "exp", rewardLine(pond.isExpEnabled(), pond.getExpInterval(), pond.getExpRange(), true,
+                        pond.getXpRate(), pond.getExpMaxDaily(), false),
+                "money", rewardLine(pond.isMoneyEnabled(), pond.getMoneyInterval(), pond.getMoneyRange(), false,
+                        pond.getMoneyRate(), pond.getMoneyMaxDaily(), true),
+                "points", rewardLine(pond.isPointEnabled(), pond.getPointInterval(), pond.getPointRange(), true,
+                        pond.getPointRate(), pond.getPointMaxDaily(), false),
+                "items", itemsLine(pond.getItemRewardSettings()),
+                "commands", commandsLine(pond),
+                "toggle", lang().raw(pond.isEnabled() ? "command.info.disable" : "command.info.enable"));
         return true;
+    }
+
+    private String rewardLine(boolean enabled, long interval, NumberRange range, boolean integer,
+                              double multiplier, double limit, boolean decimalLimit) {
+        if (!enabled) return lang().raw("command.info.off");
+        String multiplierText = multiplier == 1.0 ? "" : LanguageManager.format(lang().raw("command.info.multiplier"), "value", trim(multiplier));
+        return LanguageManager.format(lang().raw("command.info.reward"),
+                "every", DurationParser.formatHuman(interval),
+                "amount", range.display(integer),
+                "multiplier", multiplierText,
+                "limit", plugin.getUiManager().limitText(limit, decimalLimit));
+    }
+
+    private String itemsLine(ItemRewardSettings items) {
+        if (!items.isEnabled()) return lang().raw("command.info.off");
+        return LanguageManager.format(lang().raw("command.info.items"),
+                "every", DurationParser.formatHuman(items.getIntervalSeconds()),
+                "rolls", items.getRolls(),
+                "chance", trim(items.getChance()),
+                "count", items.getEntries().size(),
+                "limit", items.getMaxSuccessfulRollsDaily() > 0 ? String.valueOf(items.getMaxSuccessfulRollsDaily()) : lang().raw("common.unlimited"));
+    }
+
+    private String commandsLine(Pond pond) {
+        if (pond.getCommands().isEmpty() || !pond.isCommandsEnabled()) return lang().raw("command.info.off");
+        return LanguageManager.format(lang().raw("command.info.commands"),
+                "every", DurationParser.formatHuman(pond.getCommandInterval()),
+                "count", pond.getCommands().size());
+    }
+
+    static String trim(double value) {
+        return value == Math.rint(value) ? String.valueOf((long) value) : String.valueOf(value);
+    }
+
+    @Override
+    public List<String> tabComplete(CommandSender sender, String[] args) {
+        return args.length == 2 ? pondIds(args[1]) : List.of();
     }
 }

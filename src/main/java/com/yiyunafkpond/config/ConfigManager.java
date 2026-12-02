@@ -2,277 +2,324 @@ package com.yiyunafkpond.config;
 
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.PondManager;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.*;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.ClosedWatchServiceException;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
+import java.nio.file.WatchKey;
+import java.nio.file.WatchService;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
 
+/**
+ * 负责 config.yml 的加载、旧版本迁移、缺失项补全，以及三个配置文件的热重载监听。
+ */
 public class ConfigManager {
+    private static final String CONFIG_FILE_NAME = "config.yml";
     private static final String PONDS_FILE_NAME = "ponds.yml";
     private static final String MESSAGES_FILE_NAME = "messages.yml";
+    private static final long RELOAD_COOLDOWN_MS = 1000;
 
     private final YiyunAFKpond plugin;
-    private FileConfiguration config;
-    private File configFile;
-    
-    // 配置热加载相关
+    private final File configFile;
+    private volatile YamlConfiguration config;
+    private volatile Settings settings;
+
+    /** 迁移旧 config.yml 时发现的自定义文字，交给 messages.yml 迁移使用。 */
+    private final Map<String, String> pendingMessageOverrides = new LinkedHashMap<>();
+
     private WatchService watchService;
-    private AtomicBoolean isWatching = new AtomicBoolean(false);
+    private final AtomicBoolean watching = new AtomicBoolean(false);
     private Thread watchThread;
     private final Map<String, Long> lastReloadTimes = new ConcurrentHashMap<>();
-    private static final long RELOAD_COOLDOWN = 1000; // 单个文件的重载冷却时间（毫秒）
-    
+
     public ConfigManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
-        loadConfig();
+        this.configFile = new File(plugin.getDataFolder(), CONFIG_FILE_NAME);
+        loadConfig(true);
         startConfigWatcher();
     }
-    
-    // 加载配置文件
-    public void loadConfig() {
-        // 如果配置文件不存在，从资源文件夹复制
+
+    /**
+     * 加载 config.yml。
+     *
+     * @param allowWrite 是否允许迁移/补全时写回文件（热重载触发时不写，避免循环触发）
+     */
+    public final void loadConfig(boolean allowWrite) {
         if (!plugin.getDataFolder().exists()) {
             plugin.getDataFolder().mkdirs();
         }
-        
-        configFile = new File(plugin.getDataFolder(), "config.yml");
         if (!configFile.exists()) {
-            try (InputStream in = plugin.getResource("config.yml")) {
-                if (in != null) {
-                    Files.copy(in, configFile.toPath());
-                }
-            } catch (IOException e) {
-                plugin.getLogger().severe("无法创建配置文件: " + e.getMessage());
-            }
+            copyDefault(CONFIG_FILE_NAME, configFile);
         }
-        
-        // 加载配置
-        config = YamlConfiguration.loadConfiguration(configFile);
-        // 多数运行时模块通过 JavaPlugin#getConfig() 读取配置，同步刷新 Bukkit 的配置缓存。
-        plugin.reloadConfig();
-        
-        // 只在调试模式下输出配置加载信息
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("配置文件已加载!");
-        }
-    }
-    
-    // 保存配置文件
-    public void saveConfig() {
+
+        YamlConfiguration loaded = new YamlConfiguration();
         try {
-            config.save(configFile);
-            if (plugin.isDebugMode()) {
-                plugin.getLogger().info("配置文件已保存!");
+            loaded.load(configFile);
+        } catch (IOException | InvalidConfigurationException e) {
+            plugin.getLogger().severe("config.yml 格式错误，本次沿用"
+                    + (config != null ? "上一次成功加载的配置" : "默认配置") + "，请修正后保存：");
+            plugin.getLogger().severe(describeYamlError(e));
+            if (config == null) {
+                config = loadBundled(CONFIG_FILE_NAME);
+                applySettings();
             }
-        } catch (IOException e) {
-            plugin.getLogger().severe("无法保存配置文件: " + e.getMessage());
+            return;
         }
+
+        YamlConfiguration defaults = loadBundled(CONFIG_FILE_NAME);
+        if (ConfigMigrator.versionOf(loaded) < ConfigMigrator.CONFIG_VERSION) {
+            YamlConfiguration migrated = loadBundled(CONFIG_FILE_NAME);
+            ConfigMigrator.migrateConfig(loaded, migrated, pendingMessageOverrides);
+            if (allowWrite) {
+                backupAndSave(configFile, migrated, "v1");
+                plugin.getLogger().info("已将 config.yml 升级到新版格式，旧文件备份为 config.yml.v1.bak");
+            }
+            loaded = migrated;
+        } else if (allowWrite && loaded.getBoolean("general.auto-complete", true)
+                && ConfigMigrator.complete(loaded, defaults, Set.of())) {
+            saveQuietly(configFile, loaded);
+            plugin.getLogger().info("已自动补全 config.yml 中缺失的配置项");
+        }
+
+        loaded.setDefaults(defaults);
+        config = loaded;
+        applySettings();
     }
-    
-    // 获取配置
+
+    private void applySettings() {
+        Settings fresh = new Settings(config);
+        settings = fresh;
+        com.yiyunafkpond.util.DailyClock.setResetTime(fresh.resetTime);
+        for (String warning : fresh.getWarnings()) {
+            plugin.getLogger().warning(warning);
+        }
+        // 兼容仍通过 JavaPlugin#getConfig() 读取配置的第三方代码
+        plugin.reloadConfig();
+    }
+
     public FileConfiguration getConfig() {
         return config;
     }
-    
-    // 重载配置
+
+    public Settings getSettings() {
+        return settings;
+    }
+
     public void reloadConfig() {
-        loadConfig();
+        loadConfig(true);
     }
-    
-    // 设置配置值
-    public void setValue(String path, Object value) {
-        config.set(path, value);
+
+    /** 取走（并清空）迁移旧配置时留下的自定义文字。 */
+    public Map<String, String> drainPendingMessageOverrides() {
+        Map<String, String> copy = new LinkedHashMap<>(pendingMessageOverrides);
+        pendingMessageOverrides.clear();
+        return copy;
     }
-    
-    // 启动配置文件监听
-    private void startConfigWatcher() {
-        if (isWatching.get()) {
-            return;
+
+    // ==================== 文件工具 ====================
+
+    public YamlConfiguration loadBundled(String name) {
+        YamlConfiguration yaml = new YamlConfiguration();
+        try (InputStream in = plugin.getResource(name)) {
+            if (in != null) {
+                yaml.load(new InputStreamReader(in, StandardCharsets.UTF_8));
+            }
+        } catch (IOException | InvalidConfigurationException e) {
+            plugin.getLogger().log(Level.SEVERE, "无法读取插件内置的 " + name, e);
         }
-        
-        try {
-            // 初始化WatchService
-            watchService = FileSystems.getDefault().newWatchService();
-            
-            // 获取配置文件所在目录
-            Path configDir = configFile.getParentFile().toPath();
-            
-            // 注册监听事件：修改、创建
-            configDir.register(watchService, StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_CREATE);
-            
-            isWatching.set(true);
-            
-            // 启动监听线程
-            watchThread = new Thread(this::watchConfigChanges, "YiyunAFKpond-ConfigWatcher");
-            watchThread.setDaemon(true); // 设置为守护线程，随插件关闭而终止
-            watchThread.start();
-            
-            // 只在调试模式下输出配置热加载信息
-            if (plugin.isDebugMode()) {
-                plugin.getLogger().info("配置文件热加载已启动!");
+        return yaml;
+    }
+
+    public void copyDefault(String name, File target) {
+        try (InputStream in = plugin.getResource(name)) {
+            if (in != null) {
+                Files.copy(in, target.toPath());
             }
         } catch (IOException e) {
-            plugin.getLogger().severe("无法启动配置文件监听: " + e.getMessage());
-            isWatching.set(false);
+            plugin.getLogger().log(Level.SEVERE, "无法创建 " + name, e);
         }
     }
-    
-    // 停止配置文件监听
-    public void stopConfigWatcher() {
-        if (!isWatching.get()) {
-            return;
+
+    /** 先把原文件复制为 name.<tag>.bak（已存在则不覆盖），再原子写入新内容。 */
+    public void backupAndSave(File file, YamlConfiguration yaml, String tag) {
+        Path backup = file.toPath().resolveSibling(file.getName() + "." + tag + ".bak");
+        try {
+            if (file.exists() && !Files.exists(backup)) {
+                Files.copy(file.toPath(), backup);
+            }
+        } catch (IOException e) {
+            plugin.getLogger().warning("无法备份 " + file.getName() + ": " + e.getMessage());
         }
-        
-        isWatching.set(false);
-        
+        saveQuietly(file, yaml);
+    }
+
+    public void saveQuietly(File file, YamlConfiguration yaml) {
+        try {
+            saveAtomically(file, yaml);
+        } catch (IOException e) {
+            plugin.getLogger().log(Level.SEVERE, "无法保存 " + file.getName(), e);
+        }
+    }
+
+    public static void saveAtomically(File file, YamlConfiguration yaml) throws IOException {
+        Path target = file.toPath();
+        Path temporary = target.resolveSibling(file.getName() + ".tmp");
+        Files.writeString(temporary, yaml.saveToString(), StandardCharsets.UTF_8);
+        try {
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** SnakeYAML 的报错里带有行号和列号，直接展示给服主。 */
+    public static String describeYamlError(Exception e) {
+        String message = e.getMessage();
+        if (message == null) return e.getClass().getSimpleName();
+        return message.trim();
+    }
+
+    // ==================== 热重载 ====================
+
+    private void startConfigWatcher() {
+        if (watching.get()) return;
+        try {
+            watchService = FileSystems.getDefault().newWatchService();
+            configFile.getParentFile().toPath().register(watchService,
+                    StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_CREATE);
+            watching.set(true);
+            watchThread = new Thread(this::watchLoop, "YiyunAFKpond-ConfigWatcher");
+            watchThread.setDaemon(true);
+            watchThread.start();
+        } catch (IOException e) {
+            plugin.getLogger().warning("无法启动配置文件监听，热重载不可用: " + e.getMessage());
+            watching.set(false);
+        }
+    }
+
+    public void stopConfigWatcher() {
+        if (!watching.getAndSet(false)) return;
         if (watchService != null) {
             try {
                 watchService.close();
-                watchService = null; // 置空，防止重复关闭和资源泄漏
-            } catch (IOException e) {
-                plugin.getLogger().severe("无法关闭WatchService: " + e.getMessage());
+            } catch (IOException ignored) {
             }
+            watchService = null;
         }
-        
         if (watchThread != null && watchThread.isAlive()) {
             watchThread.interrupt();
             try {
-                // 等待线程终止，最多1秒
                 watchThread.join(1000);
             } catch (InterruptedException e) {
-                plugin.getLogger().warning("等待配置文件监听线程终止时被中断: " + e.getMessage());
                 Thread.currentThread().interrupt();
             }
-            watchThread = null; // 置空，防止重复中断和资源泄漏
         }
-        
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("配置文件热加载已停止!");
-        }
+        watchThread = null;
     }
-    
-    // 监听配置文件变化
-    private void watchConfigChanges() {
-        while (isWatching.get()) {
+
+    private void watchLoop() {
+        while (watching.get()) {
             WatchKey key;
             try {
-                // 等待事件，超时100ms，便于检查isWatching状态
-                key = watchService.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                key = watchService.poll(100, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (ClosedWatchServiceException e) {
-                // WatchService 已被关闭，正常退出循环
-                if (plugin.isDebugMode()) {
-                    plugin.getLogger().info("配置文件监听服务已关闭");
-                }
                 break;
             } catch (Exception e) {
-                // 捕获其他异常，避免线程崩溃
                 plugin.getLogger().warning("配置文件监听异常: " + e.getMessage());
                 break;
             }
-            
-            if (key == null) {
-                continue;
-            }
-            
-            // 处理事件
+            if (key == null) continue;
+
             for (WatchEvent<?> event : key.pollEvents()) {
-                WatchEvent.Kind<?> kind = event.kind();
-                
-                // 忽略OVERFLOW事件
-                if (kind == StandardWatchEventKinds.OVERFLOW) {
-                    continue;
-                }
-                
-                // 获取文件名
-                @SuppressWarnings("unchecked")
-                WatchEvent<Path> ev = (WatchEvent<Path>) event;
-                Path fileName = ev.context();
-                
-                // 检查是否是受监听的配置文件（config.yml / ponds.yml / messages.yml）
-                if (isWatchedConfigFile(fileName.toString())) {
-                    handleWatchedFileChange(fileName.toString());
+                if (event.kind() == StandardWatchEventKinds.OVERFLOW) continue;
+                String fileName = String.valueOf(event.context());
+                if (CONFIG_FILE_NAME.equals(fileName) || PONDS_FILE_NAME.equals(fileName)
+                        || MESSAGES_FILE_NAME.equals(fileName)) {
+                    handleWatchedFileChange(fileName);
                 }
             }
-            
-            // 重置WatchKey
-            boolean valid = key.reset();
-            if (!valid) {
-                // 监听目录可能已被删除或不可访问
-                break;
-            }
+            if (!key.reset()) break;
         }
-        
-        isWatching.set(false);
+        watching.set(false);
     }
 
-    private boolean isWatchedConfigFile(String fileName) {
-        return configFile.getName().equals(fileName)
-                || PONDS_FILE_NAME.equals(fileName)
-                || MESSAGES_FILE_NAME.equals(fileName);
-    }
-
-    /** 处理受监听配置文件的变化：冷却去重后回到主线程执行对应重载。 */
     private void handleWatchedFileChange(String fileName) {
-        // 每个文件独立冷却，避免短时间内多次重载
-        long currentTime = System.currentTimeMillis();
-        Long lastTime = lastReloadTimes.get(fileName);
-        if (lastTime != null && currentTime - lastTime < RELOAD_COOLDOWN) {
-            return;
-        }
-        lastReloadTimes.put(fileName, currentTime);
+        long now = System.currentTimeMillis();
+        Long last = lastReloadTimes.get(fileName);
+        if (last != null && now - last < RELOAD_COOLDOWN_MS) return;
+        lastReloadTimes.put(fileName, now);
 
-        // 等待编辑器/插件完成写入
+        // 等编辑器写完
         try {
-            Thread.sleep(100);
+            Thread.sleep(150);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
 
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("检测到配置文件变化，正在重载: " + fileName);
-        }
-
         try {
             plugin.getSchedulerManager().getAdapter().runSync(() -> {
-                if (!plugin.isEnabled()) return;
-
-                if (PONDS_FILE_NAME.equals(fileName)) {
-                    reloadPondsFromWatcher();
-                } else if (MESSAGES_FILE_NAME.equals(fileName)) {
-                    plugin.getLanguageManager().reload();
-                } else {
-                    reloadConfig();
-                    plugin.onConfigReloaded();
+                if (!plugin.isEnabled() || !plugin.isFullyInitialized()) return;
+                switch (fileName) {
+                    case PONDS_FILE_NAME -> reloadPondsFromWatcher();
+                    case MESSAGES_FILE_NAME -> {
+                        if (plugin.getLanguageManager().isModifiedOnDisk()) {
+                            plugin.getLanguageManager().reload(false);
+                            plugin.getLogger().info("messages.yml 已重新加载");
+                        }
+                    }
+                    default -> {
+                        if (isConfigModifiedOnDisk()) {
+                            plugin.getLogger().info("检测到 config.yml 变化，正在应用新配置...");
+                            loadConfig(false);
+                            plugin.onConfigReloaded();
+                        }
+                    }
                 }
             });
         } catch (IllegalStateException e) {
-            // 插件正在关闭、调度器不再接受任务时忽略本次重载
             plugin.debug("调度器不可用，跳过 " + fileName + " 的热重载: " + e.getMessage());
         }
     }
 
+    private boolean isConfigModifiedOnDisk() {
+        YamlConfiguration onDisk = new YamlConfiguration();
+        try {
+            onDisk.load(configFile);
+        } catch (IOException | InvalidConfigurationException e) {
+            plugin.getLogger().severe("config.yml 格式错误，暂不应用修改：");
+            plugin.getLogger().severe(describeYamlError(e));
+            return false;
+        }
+        YamlConfiguration current = config;
+        return current == null || !onDisk.saveToString().equals(current.saveToString());
+    }
+
     private void reloadPondsFromWatcher() {
         PondManager pondManager = plugin.getPondManager();
-        if (pondManager == null) return;
-
-        // 插件自身保存 ponds.yml 后文件内容与内存快照一致，直接跳过
-        if (!pondManager.isPondsFileModifiedOnDisk()) {
-            plugin.debug("ponds.yml 内容与内存快照一致（插件自身保存触发），跳过热重载");
-            return;
-        }
-
-        plugin.getLogger().info("检测到 ponds.yml 被外部修改，正在热重载挂机池...");
+        if (pondManager == null || !pondManager.isPondsFileModifiedOnDisk()) return;
+        plugin.getLogger().info("检测到 ponds.yml 被修改，正在重新加载挂机池...");
         pondManager.reloadPondsFromDisk();
-        plugin.getLogger().info("ponds.yml 热重载完成!");
     }
 }

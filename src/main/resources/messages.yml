@@ -1,24 +1,350 @@
-# YiyunAFKpond 消息配置文件
-# 颜色格式: &#RRGGBB (Hex) / &e (传统) / <gradient:#87CEEB:#B0E0E6>MiniMessage</gradient>
-# 浅蓝色渐变色系: &#87CEEB(天空蓝) &#B0E0E6(粉蓝) &#ADD8E6(浅蓝) &#6CA6CD(深天蓝)
+# ┌──────────────────────────────────────────────────────────────┐
+# │                YiyunAFKpond 挂机池 · 提示文字                 │
+# └──────────────────────────────────────────────────────────────┘
 #
-# 说明:
-# - 修改本文件后会自动热重载，无需重启或手动 reload。
-# - 本文件只包含会实际生效的 player.* 消息键。
-# - 进入/离开提示、各类奖励与每日上限消息是按池配置的，请修改 ponds.yml 中
-#   对应池的 enterMessage / leaveMessage / xxxRewardMessage / xxxLimitMessage。
-# - 管理命令与统计输出的文本目前内置于插件中，不读取本文件。
+# · 修改后保存即可自动生效。删掉某一项会自动用默认文字补回。
+# · 文字格式使用 MiniMessage：https://docs.advntr.dev/minimessage/format.html
+#     <gradient:#87CEEB:#B0E0E6>渐变</gradient>  <bold>粗体</bold>  <click:run_command:'/yafk me'>可点击</click>
+#   也兼容传统写法：&a &l &#87CEEB
+# · {pool_name} 这样的大括号是占位符，会被替换成实际内容。
+# · 某一项留空（""）则不发送这条提示。
+# · 进入/离开提示和奖励提示可以在 ponds.yml 中按池单独覆盖。
 
-# ==========================================
-# 玩家消息（实际生效）
-# ==========================================
-player:
-  no-permission: "&#6CA6CD你没有权限进入这个挂机池！"
-  teleport-intercept: "&#6CA6CD不能直接传送到挂机池区域！&#ADD8E6请步行进入挂机池~"
-  teleport-redirect: "&#87CEEB已将您传送至挂机池入口，&#ADD8E6请步行进入挂机池~"
-  total-exp-limit: "&#6CA6CD(｡･ω･｡) 你今天的经验已达服务器每日总上限~"
-  total-money-limit: "&#6CA6CD(｡･ω･｡) 你今天的金币已达服务器每日总上限~"
-  total-point-limit: "&#6CA6CD(｡･ω･｡) 你今天的点券已达服务器每日总上限~"
-  item-reward: "&#87CEEB你获得了 &#B0E0E6%item_name% x%amount% &#87CEEB物品奖励！"
-  item-limit: "&#87CEEB你今天在 &#B0E0E6%pool_name% &#87CEEB挂机池的物品奖励次数已达上限~"
-  item-inventory-full: "&#6CA6CD背包空间不足，未能领取 &#ADD8E6%item_name% x%amount%&#6CA6CD。"
+# 配置文件版本，请勿修改
+config-version: 2
+
+# ─────────────────────────── 配色 ───────────────────────────
+# 在下面任何文字里都可以用 <primary>、<error> 这些标签使用对应颜色。
+# 改这里就能统一调整整个插件的配色。
+palette:
+  primary: "#87CEEB"    # 主色：普通信息
+  accent: "#B0E0E6"     # 强调：名称、数值
+  muted: "#8FA9BC"      # 次要：说明文字
+  success: "#8EE3B0"    # 成功
+  warning: "#F6C177"    # 提醒
+  error: "#F28B82"      # 错误
+  exp: "#A8E6A1"        # 经验
+  money: "#F6D365"      # 金币
+  points: "#C9A7EB"     # 点券
+
+# 聊天栏消息前缀（留空则不显示前缀）
+prefix: "<gradient:#87CEEB:#B0E0E6><bold>挂机池</bold></gradient> <dark_gray>»</dark_gray> "
+
+# ─────────────────────────── 通用 ───────────────────────────
+common:
+  "yes": "是"
+  "no": "否"
+  none: "无"
+  unlimited: "不限"
+  enabled: "<success>● 已启用</success>"
+  disabled: "<error>● 已停用</error>"
+  "on": "<success>开启</success>"
+  "off": "<muted>关闭</muted>"
+  usage: "<muted>用法：</muted><accent>{usage}"
+  no-permission: "<error>你没有权限执行这个命令。"
+  player-only: "<error>这个命令需要在游戏内执行。"
+  player-only-plain: "需要在游戏内执行"
+  not-ready: "<warning>插件还在初始化，请稍后再试。"
+  internal-error: "<error>执行命令时出错了，详细信息已记录到控制台。"
+  unknown-command: "<error>没有 <accent>{command}</accent> 这个命令。<muted>输入 <click:run_command:'/yafk help'><hover:show_text:'点击查看帮助'><primary><u>/yafk help</u></primary></hover></click> 查看全部命令。"
+  pond-not-found: "<error>找不到挂机池 <accent>{id}</accent>。<muted>输入 <click:run_command:'/yafk list'><hover:show_text:'点击查看列表'><primary><u>/yafk list</u></primary></hover></click> 查看全部挂机池。"
+  player-not-found: "<error>找不到玩家 <accent>{player}</accent>（从未进入过服务器？）"
+  invalid-number: "<error><accent>{value}</accent> 不是有效的数字。"
+  loading: "<muted>正在汇总数据，请稍候……"
+  storage-error: "<error>读取数据失败，详细信息已记录到控制台。"
+
+# ─────────────────────────── 进出挂机池 ───────────────────────────
+pond:
+  enter: "<primary>进入 <accent>{pool_name}</accent><primary>，开始挂机。"
+  leave: "<muted>已离开 <accent>{pool_name}</accent><muted>。"
+  no-permission: "<error>你没有进入 <accent>{pool_name}</accent> <error>的权限。"
+  ip-limited: "<error>同一网络下已有其他角色在挂机，无法进入。"
+
+# 进出时的大标题（config.yml 中 display.title 控制开关和时长）
+title:
+  enter: "<gradient:#87CEEB:#B0E0E6><bold>{pool_name}</bold></gradient>"
+  enter-subtitle: "<muted>挂机开始，休息一下吧"
+  leave: "<muted>离开挂机池"
+  leave-subtitle: "<dark_gray>{pool_name}"
+
+# ─────────────────────────── 奖励 ───────────────────────────
+# 同一秒内获得的多种奖励会用 separator 连成一行，例如：+12 经验 · +8.50 金币
+reward:
+  separator: " <dark_gray>·</dark_gray> "
+  exp: "<exp>+{amount} 经验"
+  money: "<money>+{amount} 金币"
+  points: "<points>+{amount} 点券"
+  item: "<primary>+{item} ×{amount}"
+  inventory-full: "<warning>背包满了，<accent>{item} ×{amount}</accent><warning> 没有发放。"
+
+# 达到上限（同一种提示每分钟最多一次）
+limit:
+  pool-exp: "<warning>今天在 <accent>{pool_name}</accent><warning> 的经验已领满。"
+  pool-money: "<warning>今天在 <accent>{pool_name}</accent><warning> 的金币已领满。"
+  pool-points: "<warning>今天在 <accent>{pool_name}</accent><warning> 的点券已领满。"
+  server-exp: "<warning>今天的经验已达到全服每日上限。"
+  server-money: "<warning>今天的金币已达到全服每日上限。"
+  server-points: "<warning>今天的点券已达到全服每日上限。"
+  items: "<warning>今天在 <accent>{pool_name}</accent><warning> 的物品奖励次数已用完。"
+
+# ─────────────────────────── 传送拦截 ───────────────────────────
+teleport:
+  blocked: "<error>不能直接传送进挂机池，请走进去。"
+  redirected: "<primary>已送你到 <accent>{pool_name}</accent><primary> 的入口，往里走几步就能开始挂机。"
+  bypassed: "<muted>你有绕过权限，已直接传送进 {pool_name}。"
+
+# ─────────────────────────── 界面 ───────────────────────────
+# 可用占位符：{pool_name} {today} {max} {next}（距离下次发放）
+bossbar:
+  exp: "<exp>经验</exp> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  money: "<money>金币</money> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  points: "<points>点券</points> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  # combined 模式：{parts} 会替换成下面几项用分隔符连起来的结果
+  combined: "<accent>{pool_name}</accent>  <dark_gray>|</dark_gray>  {parts}"
+  combined-separator: "  <dark_gray>·</dark_gray>  "
+  combined-exp: "<exp>经验</exp> <white>{today}</white><gray>/{max}"
+  combined-money: "<money>金币</money> <white>{today}</white><gray>/{max}"
+  combined-points: "<points>点券</points> <white>{today}</white><gray>/{max}"
+
+# 常驻动作栏（config.yml 中 display.actionbar-status 开启后显示）
+# 可用占位符：{pool_name} {next} {next_exp} {next_money} {next_point} {online_players}
+#   {pond_today_exp} {pond_exp_max} {pond_today_money} {pond_money_max} {pond_today_point} {pond_point_max}
+actionbar:
+  status: "<accent>{pool_name}</accent> <dark_gray>|</dark_gray> <muted>下次奖励 <white>{next}</white> <dark_gray>|</dark_gray> <muted>池内 <white>{online_players}</white> 人"
+
+# ─────────────────────────── 选区工具 ───────────────────────────
+selection:
+  tool-name: "<gradient:#87CEEB:#B0E0E6><bold>挂机池选区工具</bold></gradient>"
+  tool-lore:
+    - "<gray>左键方块：设置第一个角"
+    - "<gray>右键方块：设置对角"
+    - "<dark_gray>两个角之间的整块区域都算挂机池"
+  received: "<primary>已获得选区工具：<accent>左键</accent><primary>点方块设第一个角，<accent>右键</accent><primary>点方块设对角。"
+  point1: "<primary>第一个角 <accent>{x}, {y}, {z}"
+  point2: "<primary>第二个角 <accent>{x}, {y}, {z}"
+  complete: "<success>选区完成：</success><accent>{dx}×{dy}×{dz}</accent><muted>，共 {size} 格。</muted> <click:suggest_command:'/yafk create '><hover:show_text:'点击填入创建命令'><primary><u>[创建挂机池]</u></primary></hover></click>"
+  cleared: "<primary>已清除选区。"
+  world-changed: "<warning>换了世界，之前选的点已清除。"
+  required: "<error>请先用选区工具选好区域。</error> <click:run_command:'/yafk wand'><hover:show_text:'点击领取选区工具'><primary><u>[领取选区工具]</u></primary></hover></click>"
+
+# ─────────────────────────── 命令 ───────────────────────────
+command:
+  help:
+    header: "<gradient:#87CEEB:#B0E0E6><bold>YiyunAFKpond</bold></gradient> <dark_gray>v{version}</dark_gray> <muted>· 命令别名 /yafk</muted>"
+    group: " <primary><bold>{group}</bold>"
+    entry: "  <click:suggest_command:'{suggest}'><hover:show_text:'<muted>{description}</muted><newline><gray>点击填入命令'><accent>/yafk {usage}</accent></hover></click> <dark_gray>-</dark_gray> <gray>{description}"
+    footer: "<dark_gray>  鼠标悬停查看说明，点击把命令填入输入框"
+    groups:
+      player: "玩家"
+      pond: "挂机池管理"
+      reward: "奖励"
+      data: "玩家数据"
+      system: "系统"
+
+  desc:
+    help: "显示这份帮助"
+    me: "查看我今天的挂机收益"
+    wand: "领取选区工具"
+    selection: "领取选区工具或清除选区"
+    create: "用当前选区创建挂机池"
+    list: "列出全部挂机池"
+    info: "查看挂机池详情"
+    set: "修改挂机池设置"
+    toggle: "启用或停用挂机池"
+    tp: "传送到挂机池"
+    show: "用粒子显示挂机池边界"
+    remove: "删除挂机池"
+    item: "管理物品奖励"
+    stats: "全服挂机统计"
+    player: "查看或修改玩家数据"
+    reset: "重置玩家数据"
+    reload: "重新加载全部配置"
+    debug: "开关调试日志"
+    perf: "查看运行状态"
+
+  usage:
+    help: "help"
+    me: "me"
+    wand: "wand"
+    selection: "selection [wand|clear]"
+    create: "create <池ID> [名称]"
+    list: "list"
+    info: "info <池ID>"
+    set: "set <池ID> <设置项> <值>"
+    toggle: "toggle <池ID>"
+    tp: "tp <池ID>"
+    show: "show [池ID]"
+    remove: "remove <池ID>"
+    item: "item <add|remove|list|test> <池ID> ..."
+    stats: "stats [pool <池ID>]"
+    player: "player <info|reset|set|list> ..."
+    reset: "reset <玩家> [all|daily]"
+    reload: "reload"
+    debug: "debug"
+    perf: "perf"
+
+  me:
+    header: "<gradient:#87CEEB:#B0E0E6><bold>我的挂机</bold></gradient> <dark_gray>»</dark_gray> <accent>{player}"
+    current: " <muted>当前</muted>  <success>●</success> <accent>{pool_name}"
+    not-in-pond: " <muted>当前</muted>  <dark_gray>●</dark_gray> <muted>不在挂机池中"
+    next: " <muted>下次</muted>  {list}"
+    next-exp: "<exp>经验</exp> <white>{time}</white>"
+    next-money: "<money>金币</money> <white>{time}</white>"
+    next-points: "<points>点券</points> <white>{time}</white>"
+    next-items: "<primary>物品</primary> <white>{time}</white>"
+    today-header: " <muted>今日收益"
+    today-line: "   <dark_gray>▪</dark_gray> <accent>{pool_name}</accent> <dark_gray>({time})</dark_gray>  <exp>经验 <white>{exp}</white><gray>/{exp_max}</gray></exp>  <money>金币 <white>{money}</white><gray>/{money_max}</gray></money>  <points>点券 <white>{points}</white><gray>/{points_max}</gray></points>"
+    today-empty: " <muted>今日</muted>  <muted>今天还没有挂机收益"
+    total: " <muted>累计</muted>  <muted>挂机 <white>{time}</white> <dark_gray>·</dark_gray> <exp>经验 <white>{exp}</white></exp> <dark_gray>·</dark_gray> <money>金币 <white>{money}</white></money> <dark_gray>·</dark_gray> <points>点券 <white>{points}</white></points>"
+
+  create:
+    invalid-id: "<error>池ID <accent>{id}</accent> 不可用：只能用小写字母、数字、下划线和连字符，最长 64 个字符。"
+    exists: "<error>已经有 ID 为 <accent>{id}</accent> 的挂机池了。"
+    failed: "<error>创建失败，请确认两个角在同一个世界。"
+    success: "<success>已创建挂机池 <accent>{pool_name}</accent> <muted>({id}，{size} 格)</muted> <click:run_command:'/yafk info {id}'><hover:show_text:'查看详情和更多设置'><primary><u>[查看详情]</u></primary></hover></click>"
+
+  list:
+    header: "<gradient:#87CEEB:#B0E0E6><bold>挂机池列表</bold></gradient> <dark_gray>·</dark_gray> <muted>共 {count} 个"
+    empty: "  <muted>还没有挂机池。</muted> <click:run_command:'/yafk wand'><hover:show_text:'领取选区工具开始创建'><primary><u>[开始创建]</u></primary></hover></click>"
+    entry: "  {status} <click:run_command:'/yafk info {id}'><hover:show_text:'点击查看详情'><accent>{pool_name}</accent></hover></click> <dark_gray>({id})</dark_gray> <muted>{world} · {online} 人在池"
+    status-on: "<success>●</success>"
+    status-off: "<error>●</error>"
+    status-unloaded: "<dark_gray>● 世界未加载</dark_gray>"
+
+  info:
+    lines:
+      - "<dark_gray><strikethrough>          </strikethrough></dark_gray> <gradient:#87CEEB:#B0E0E6><bold>{pool_name}</bold></gradient> <dark_gray>({id})</dark_gray> <dark_gray><strikethrough>          </strikethrough>"
+      - " <muted>状态</muted>  {status}  <dark_gray>·</dark_gray>  <muted>池内 <white>{online}</white> 人"
+      - " <muted>区域</muted>  <accent>{world}</accent> <gray>({min}) → ({max})</gray> <muted>共 {size} 格"
+      - " <muted>权限</muted>  <white>{permission}"
+      - " <muted>入口</muted>  <white>{entry}"
+      - " <exp>经验</exp>  {exp}"
+      - " <money>金币</money>  {money}"
+      - " <points>点券</points>  {points}"
+      - " <primary>物品</primary>  {items}"
+      - " <primary>命令</primary>  {commands}"
+      - " <click:run_command:'/yafk tp {id}'><hover:show_text:'传送过去'><primary>[传送]</primary></hover></click> <click:run_command:'/yafk show {id}'><hover:show_text:'用粒子显示边界 10 秒'><primary>[显示边界]</primary></hover></click> <click:run_command:'/yafk item list {id}'><hover:show_text:'查看物品奖励'><primary>[物品奖励]</primary></hover></click> <click:suggest_command:'/yafk set {id} '><hover:show_text:'修改设置，按 Tab 查看可改的项'><primary>[修改设置]</primary></hover></click> <click:run_command:'/yafk toggle {id}'><hover:show_text:'切换启用状态'><warning>[{toggle}]</warning></hover></click>"
+    reward: "<white>每 {every}</white> <dark_gray>·</dark_gray> <accent>{amount}</accent>{multiplier} <dark_gray>·</dark_gray> <muted>每日上限 {limit}"
+    multiplier: " <gray>×{value}"
+    items: "<white>每 {every}</white> <dark_gray>·</dark_gray> <muted>抽 {rolls} 次，每次 {chance}% · {count} 种奖励 · 每日 {limit} 次"
+    commands: "<white>每 {every}</white> <dark_gray>·</dark_gray> <muted>{count} 条命令"
+    "off": "<dark_gray>未开启"
+    no-permission: "所有人可进"
+    enable: "启用"
+    disable: "停用"
+
+  set:
+    success: "<success>已修改 <accent>{pool_name}</accent><success> 的 <white>{property}</white>：</success><gray>{old}</gray> <dark_gray>→</dark_gray> <accent>{new}"
+    unknown: "<error>没有 <accent>{property}</accent> 这个设置项。"
+    missing-value: "<error>请填写 <accent>{property}</accent> 的新值。<muted>按 Tab 可以看到示例。"
+    invalid: "<error>{property} 的值无效：{reason}"
+    properties: "<muted>可改的设置项：<gray>{list}"
+    bad-bool: "只能填 true 或 false"
+    bad-number: "需要一个不小于 0 的数字"
+    bad-interval: "间隔至少 1 秒，可以写 30s、2m、1h30m"
+    bad-overflow: "只能填 skip（不发）或 drop（掉在脚下）"
+    bad-index: "没有这条命令，用 /yafk info 查看命令数量"
+    entry-format: "格式为 x y z，或者 here（当前位置）、none（清除）"
+    entry-other-world: "你不在这个挂机池所在的世界"
+    region-no-selection: "请先用选区工具选好新的区域"
+    default-text: "默认文字"
+
+  toggle:
+    enabled: "<success>已启用挂机池 <accent>{pool_name}</accent><success>。"
+    disabled: "<warning>已停用挂机池 <accent>{pool_name}</accent><warning>，池内玩家不再获得奖励。"
+
+  tp:
+    success: "<primary>已传送到 <accent>{pool_name}</accent><primary>。"
+    failed: "<error>传送失败。"
+    disabled: "<error>挂机池 <accent>{pool_name}</accent><error> 已停用。"
+    world-unloaded: "<error>挂机池 <accent>{pool_name}</accent><error> 所在的世界没有加载。"
+    no-access: "<error>你没有进入 <accent>{pool_name}</accent><error> 的权限。<muted>需要 yiyunafkpond.pool.{id} 或 yiyunafkpond.bypass.teleport"
+
+  show:
+    success: "<primary>正在显示 <accent>{pool_name}</accent><primary> 的边界（10 秒）。"
+    other-world: "<error>挂机池 <accent>{pool_name}</accent><error> 在世界 {world}，你需要在同一个世界才能看到边界。"
+
+  remove:
+    confirm: "<warning>确定要删除 <accent>{pool_name}</accent><warning> 吗？池内现在有 {online} 人。</warning> <click:run_command:'/yafk remove {id} confirm'><hover:show_text:'30 秒内有效'><error><u>[确认删除]</u></error></hover></click>"
+    success: "<success>已删除挂机池 <accent>{pool_name}</accent><success>。"
+
+  item:
+    usage:
+      - "<primary>物品奖励命令："
+      - "  <click:suggest_command:'/yafk item add '><accent>/yafk item add <池ID> <奖励ID> <权重> [数量]</accent></click> <gray>- 把主手物品加入奖励（数量可写 1-3）"
+      - "  <click:suggest_command:'/yafk item remove '><accent>/yafk item remove <池ID> <奖励ID></accent></click> <gray>- 删除一条奖励"
+      - "  <click:suggest_command:'/yafk item list '><accent>/yafk item list <池ID></accent></click> <gray>- 查看奖励列表和概率"
+      - "  <click:suggest_command:'/yafk item test '><accent>/yafk item test <池ID> [玩家]</accent></click> <gray>- 立刻抽一次（不计入每日次数）"
+    invalid-id: "<error>奖励ID只能用字母、数字、下划线和连字符，最长 64 个字符。"
+    empty-hand: "<error>请把要作为奖励的物品拿在主手上。"
+    invalid: "<error>无法添加：{reason}"
+    added: "<success>已添加奖励 <accent>{entry}</accent><success>：</success><white>{item}</white> <muted>×{amount}，权重 {weight}"
+    replaced: "<success>已更新奖励 <accent>{entry}</accent><success>：</success><white>{item}</white> <muted>×{amount}，权重 {weight}"
+    hint-enable: "<muted>提示：物品奖励还没开启，</muted><click:run_command:'/yafk set {id} items.enabled true'><hover:show_text:'点击开启'><primary><u>[点击开启]</u></primary></hover></click>"
+    not-found: "<error>没有 ID 为 <accent>{entry}</accent> 的奖励。"
+    removed: "<success>已删除奖励 <accent>{entry}</accent><success>。"
+    list-header: "<gradient:#87CEEB:#B0E0E6><bold>{pool_name} · 物品奖励</bold></gradient> {status}<newline> <muted>每 {every} 抽 {rolls} 次，每次 {chance}% · 每日 {limit} 次 · 背包满时 {when_full}"
+    list-empty: "  <muted>还没有物品奖励。手持物品执行 <click:suggest_command:'/yafk item add {id} '><primary><u>/yafk item add {id} <奖励ID> <权重></u></primary></click>"
+    list-entry: "  <accent>{entry}</accent> <white>{item}</white> <gray>×{amount}</gray> <dark_gray>·</dark_gray> <muted>权重 {weight}（{percent}%）</muted> <click:run_command:'/yafk item remove {id} {entry}'><hover:show_text:'删除这条奖励'><error>[删除]</error></hover></click>"
+    list-entry-disabled: "  <dark_gray><strikethrough>{entry}</strikethrough> {item} ×{amount} · 已停用"
+    test-success: "<success>已给 <accent>{player}</accent><success> 发放 <white>{item} ×{amount}"
+    test-failed: "<error>没有发放给 {player}：{reason}"
+    test-reason:
+      no-permission: "该玩家没有 yiyunafkpond.reward.item 权限"
+      empty: "没有可用的奖励条目"
+      inventory-full: "背包空间不足"
+
+  stats:
+    global:
+      - "<gradient:#87CEEB:#B0E0E6><bold>全服挂机统计</bold></gradient>"
+      - " <muted>玩家</muted>  <white>{players}</white> <muted>人有挂机记录 · 当前 <white>{afk_now}</white> 人在挂机"
+      - " <muted>时长</muted>  <white>{time}"
+      - " <muted>产出</muted>  <exp>经验 <white>{exp}</white></exp> <dark_gray>·</dark_gray> <money>金币 <white>{money}</white></money> <dark_gray>·</dark_gray> <points>点券 <white>{points}</white></points>"
+      - " <muted>挂机池</muted>  <white>{ponds}</white> <muted>个："
+    pond-line: "   <dark_gray>▪</dark_gray> <click:run_command:'/yafk info {id}'><accent>{pool_name}</accent></click> <muted>{online} 人在池"
+    pond:
+      - "<gradient:#87CEEB:#B0E0E6><bold>{pool_name}</bold></gradient> <dark_gray>({id})</dark_gray> <muted>· {online} 人在池"
+      - " <muted>{players}"
+
+  player:
+    usage:
+      - "<primary>玩家数据命令："
+      - "  <accent>/yafk player info <玩家></accent> <gray>- 查看数据（支持离线玩家）"
+      - "  <accent>/yafk player reset <玩家> [all|daily|pond <池ID>]</accent> <gray>- 重置数据"
+      - "  <accent>/yafk player set <玩家> pond <池ID> <exp|money|points> <值></accent> <gray>- 修改今日数据"
+      - "  <accent>/yafk player list [afk]</accent> <gray>- 在线玩家"
+    no-data: "<muted>{player} 还没有挂机记录。"
+    online: "<success>在线</success>"
+    offline: "<dark_gray>离线</dark_gray>"
+    info:
+      - "<gradient:#87CEEB:#B0E0E6><bold>{player}</bold></gradient> {online}"
+      - " <muted>当前</muted>  <white>{pond}"
+      - " <muted>今日</muted>  <exp>经验 <white>{today_exp}</white></exp> <dark_gray>·</dark_gray> <money>金币 <white>{today_money}</white></money> <dark_gray>·</dark_gray> <points>点券 <white>{today_points}</white></points>"
+      - " <muted>累计</muted>  <muted>挂机 <white>{total_time}</white> <dark_gray>·</dark_gray> <exp>经验 <white>{total_exp}</white></exp> <dark_gray>·</dark_gray> <money>金币 <white>{total_money}</white></money> <dark_gray>·</dark_gray> <points>点券 <white>{total_points}</white></points>"
+    pond-times-header: " <muted>各池累计挂机"
+    pond-time: "   <dark_gray>▪</dark_gray> <accent>{pool_name}</accent> <white>{time}</white> <dark_gray>· 今日经验 {exp} · 今日金币 {money}"
+    reset-all: "<success>已清空 <accent>{player}</accent><success> 的全部挂机数据。"
+    reset-daily: "<success>已重置 <accent>{player}</accent><success> 的今日数据。"
+    reset-pond: "<success>已清除 <accent>{player}</accent><success> 在 <accent>{id}</accent><success> 的数据。"
+    set-success: "<success>已将 <accent>{player}</accent><success> 在 <accent>{id}</accent><success> 的今日 {type} 设为 <white>{value}"
+    list-header: "<gradient:#87CEEB:#B0E0E6><bold>在线玩家</bold></gradient>"
+    list-afk: "  <success>●</success> <white>{player}</white> <muted>· {pool_name}"
+    list-idle: "  <dark_gray>●</dark_gray> <gray>{player}"
+    list-footer: " <muted>共 {count} 人"
+
+  reload:
+    success: "<success>已重新加载全部配置</success> <muted>({ms}ms，{ponds} 个挂机池)"
+    failed: "<error>重新加载失败，请查看控制台。"
+    ponds-broken: "<warning>ponds.yml 有格式错误，挂机池沿用了上一次的配置，详情见控制台。"
+
+  debug:
+    "on": "<warning>调试日志已开启。"
+    "off": "<primary>调试日志已关闭。"
+
+  perf:
+    lines:
+      - "<gradient:#87CEEB:#B0E0E6><bold>运行状态</bold></gradient>"
+      - " <muted>内存</muted>  <white>{memory_used}MB</white><gray> / {memory_max}MB"
+      - " <muted>存储</muted>  <white>{storage}</white> <dark_gray>·</dark_gray> <muted>在线玩家数据 <white>{loaded}</white> · 待保存 <white>{pending}"
+      - " <muted>挂机</muted>  <white>{ponds}</white> <muted>个挂机池 · <white>{afk}</white> 人在挂机"
+      - " <muted>环境</muted>  <muted>Folia <white>{folia}</white> · 调试 {debug}"

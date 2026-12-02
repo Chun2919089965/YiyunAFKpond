@@ -1,102 +1,85 @@
-# YiyunAFKpond 挂机池配置文件
-# 
-# 创建挂机池方法:
-# 1. 游戏内使用 /yafk selection wand 获取选区工具
-# 2. 左键设置第一个点，右键设置第二个点
-# 3. 使用 /yafk create <池ID> <名称> 创建挂机池
+# ┌──────────────────────────────────────────────────────────────┐
+# │                YiyunAFKpond 挂机池 · 池配置                   │
+# └──────────────────────────────────────────────────────────────┘
 #
-# 可用占位符: {pool_name} - 池名称, {player} - 玩家名
-# 颜色格式支持: &e 传统颜色码, &#87CEEB Hex颜色(浅蓝渐变), <gradient:#87CEEB:#B0E0E6>MiniMessage渐变</gradient>
+# 推荐在游戏里创建挂机池，不用手写坐标：
+#   1. /yafk wand              领取选区工具
+#   2. 左键点方块设第一个角，右键点方块设对角
+#   3. /yafk create <池ID> <名称>
+#   4. /yafk set <池ID> <设置项> <值>   修改设置（会自动写回本文件）
+#
+# 手动修改本文件后保存即可自动生效。各项写法：
+#
+#   name: "VIP挂机池"            显示名称，支持颜色
+#   enabled: true               是否启用
+#   region:                     区域（两个角都包含在内）
+#     world: world
+#     min: "x, y, z"
+#     max: "x, y, z"
+#   permission: "..."           进入权限，不写 = 所有人可进
+#   teleport-entry: "x, y, z"   传送入口（config.yml 中 teleport-intercept.mode 为 redirect 时使用）
+#
+#   rewards:                    奖励，不写某一项 = 不发这种奖励
+#     exp / money / points:
+#       every: 30s              多久发一次（玩家需要在池内连续待满这么久）
+#       amount: 5-20            写一个数 = 固定值，写 5-20 = 每次随机
+#       multiplier: 1.5         倍率（可选，默认 1）
+#       daily-limit: 2000       每人每天在这个池最多获得多少，0 = 不限
+#       mending: true           （仅经验）是否优先修复带经验修补的装备
+#     items:
+#       every: 1m
+#       rolls: 1                每次抽几次
+#       chance: 25%             每次抽中的概率
+#       daily-limit: 20         每人每天最多中几次，0 = 不限
+#       when-full: skip         背包满时：skip = 不发 / drop = 掉在脚下
+#       list:                   奖励列表，weight 是相对权重（不用凑成 100）
+#         <奖励ID>: { weight: 70, amount: 1-3, material: BREAD }
+#         （也可以手持物品执行 /yafk item add 保存带附魔、名字的完整物品）
+#     commands:
+#       every: 2m
+#       run:                    以控制台身份执行，可用 {player} {uuid} {pool_id} {pool_name}
+#         - "give {player} diamond 1"
+#
+#   messages:                   （可选）只对这个池生效的提示文字，不写就用 messages.yml 里的
+#     enter / leave / exp-reward / money-reward / points-reward / exp-limit / money-limit / points-limit
+
+# 配置文件版本，请勿修改
+config-version: 2
 
 ponds:
-  # 示例挂机池 (可删除或修改)
-  example-pond:
+  # 示例挂机池（默认未启用，可直接删除）
+  example:
     name: "示例挂机池"
-    world: "world"
-    
-    # 挂机池区域坐标 (立方体区域)
-    minPoint: { x: 0, y: 60, z: 0 }
-    maxPoint: { x: 10, y: 70, z: 10 }
-    
-    enabled: false              # 是否启用此挂机池
-    
-    # ===== 经验奖励 =====
-    expEnabled: true            # 是否启用经验奖励
-    expInterval: 5             # 发放间隔(秒)
-    expRandomMin: 5            # 随机最小值
-    expRandomMax: 20           # 随机最大值
-    expMaxDaily: 2000          # 每日上限 (0=无上限)
-    
-    # ===== 金币奖励 =====
-    moneyEnabled: true         # 是否启用金币奖励
-    moneyInterval: 30          # 发放间隔(秒)
-    moneyRandomMin: 5.0        # 随机最小值
-    moneyRandomMax: 15.0       # 随机最大值
-    moneyMaxDaily: 5000.0      # 每日上限 (0=无上限)
-    
-    # ===== 点券奖励 =====
-    pointEnabled: false        # 是否启用点券奖励 (需要PlayerPoints插件)
-    pointInterval: 60          # 发放间隔(秒)
-    pointRandomMin: 1.0        # 随机最小值
-    pointRandomMax: 5.0        # 随机最大值
-    pointMaxDaily: 100.0       # 每日上限 (0=无上限)
-
-    # ===== 物品奖励 =====
-    # 每个周期独立进行 rolls 次抽取；每次先判定 chance，再按条目 weight 加权选择。
-    # maxSuccessfulRollsDaily 只统计实际成功放入背包或掉落的奖励，0 表示不限制。
-    itemReward:
-      schemaVersion: 1
-      enabled: false
-      interval: 60             # 抽取周期(秒)
-      selection:
-        mode: weighted
-        rolls: 1               # 每个周期抽取次数
-        chance: 100.0          # 每次抽取的触发概率(0-100)
-      maxSuccessfulRollsDaily: 20
-      overflow: skip           # skip=背包放不下则跳过；drop=多余物品掉落在玩家脚下
-      entries:
-        bread:
-          enabled: true
-          weight: 70.0
-          amount:
-            min: 1
-            max: 3
-          source:
-            type: minecraft
+    enabled: false
+    region:
+      world: world
+      min: "0, 60, 0"
+      max: "10, 70, 10"
+    rewards:
+      exp:
+        every: 5s
+        amount: 5-20
+        daily-limit: 2000
+      money:
+        every: 30s
+        amount: 5-15
+        daily-limit: 5000
+      items:
+        enabled: false
+        every: 1m
+        rolls: 1
+        chance: 100
+        daily-limit: 20
+        when-full: skip
+        list:
+          bread:
+            weight: 70
+            amount: 1-3
             material: BREAD
-          meta:
-            displayName: "&#FFD966挂机面包"
+            name: "&#FFD966挂机面包"
             lore:
               - "&#B0E0E6来自挂机池的补给"
-        golden_apple:
-          enabled: true
-          weight: 5.0
-          amount:
-            min: 1
-            max: 1
-          source:
-            type: minecraft
+          golden_apple:
+            weight: 5
+            amount: 1
             material: GOLDEN_APPLE
-    
-    # ===== 权限设置 =====
-    requiredPermission: null   # 进入权限 (null=无需权限)
-    # 例如: requiredPermission: "yiyunafkpond.pool.vip"
-
-    # ===== 传送入口点 =====
-    # 仅当 config.yml 的 security.teleport-intercept.mode 为 redirect 时生效：
-    # 传送到此池的玩家会被改道到这里（通常是池门口），再步行进入。
-    # 未配置时 redirect 模式对个池回退为取消传送。
-    # teleport-entry-point: { x: 5, y: 65, z: 5 }
-
-    # ===== 自定义命令奖励 =====
-    # 每次奖励周期到达时，对池内每个玩家执行以下命令
-    # 可用占位符: {player} - 玩家名, {uuid} - 玩家UUID, {pool_id} - 池ID, {pool_name} - 池名称
-    # 示例:
-    #   - "give {player} diamond 1"
-    #   - "say {player} 正在 {pool_name} 挂机池挂机！"
-    commands: []
-    commandInterval: 120       # 命令执行间隔(秒)
-    
-    # ===== 提示消息 =====
-    enterMessage: "&#87CEEB欢迎来到 &#B0E0E6{pool_name}&#87CEEB！"
-    leaveMessage: "&#87CEEB感谢使用，下次再见！"

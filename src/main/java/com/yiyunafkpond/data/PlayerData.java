@@ -1,5 +1,7 @@
 package com.yiyunafkpond.data;
 
+import com.yiyunafkpond.util.DailyClock;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -9,6 +11,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * 玩家挂机数据。所有读写方法都加锁，游戏线程和存储线程可以安全并发访问；
+ * 存储线程保存时使用 {@link #copy()} 得到一致的快照。
+ */
 public class PlayerData {
     private final UUID uuid;
     private String name;
@@ -29,34 +35,48 @@ public class PlayerData {
     private final Map<String, Integer> pondTodayPoint;
     private final Map<String, Long> pondTodayAfkTime;
     private final Map<String, Integer> pondTodayItemRolls;
-    private Date lastReset;
+    /** 上次重置所在的统计日（以 daily-reset.time 为分界）。 */
+    private LocalDate lastResetDay;
 
     public PlayerData(UUID uuid, String name) {
         this.uuid = uuid;
         this.name = name;
-        this.totalAfkTime = 0;
-        this.totalXpGained = 0;
-        this.totalMoneyGained = 0.0;
-        this.totalPointGained = 0;
         this.pondAfkTimes = new ConcurrentHashMap<>();
         this.lastRewardTime = System.currentTimeMillis();
-        this.isAfk = false;
-        this.currentPondId = null;
-
-        this.todayExp = 0;
-        this.todayMoney = 0.0;
-        this.todayPoint = 0;
         this.pondTodayExp = new ConcurrentHashMap<>();
         this.pondTodayMoney = new ConcurrentHashMap<>();
         this.pondTodayPoint = new ConcurrentHashMap<>();
         this.pondTodayAfkTime = new ConcurrentHashMap<>();
         this.pondTodayItemRolls = new ConcurrentHashMap<>();
-        this.lastReset = new Date();
+        this.lastResetDay = DailyClock.today();
+    }
+
+    /** 一致的深拷贝，供存储线程保存使用。 */
+    public synchronized PlayerData copy() {
+        PlayerData copy = new PlayerData(uuid, name);
+        copy.totalAfkTime = totalAfkTime;
+        copy.totalXpGained = totalXpGained;
+        copy.totalMoneyGained = totalMoneyGained;
+        copy.totalPointGained = totalPointGained;
+        copy.pondAfkTimes.putAll(pondAfkTimes);
+        copy.lastRewardTime = lastRewardTime;
+        copy.isAfk = isAfk;
+        copy.currentPondId = currentPondId;
+        copy.todayExp = todayExp;
+        copy.todayMoney = todayMoney;
+        copy.todayPoint = todayPoint;
+        copy.pondTodayExp.putAll(pondTodayExp);
+        copy.pondTodayMoney.putAll(pondTodayMoney);
+        copy.pondTodayPoint.putAll(pondTodayPoint);
+        copy.pondTodayAfkTime.putAll(pondTodayAfkTime);
+        copy.pondTodayItemRolls.putAll(pondTodayItemRolls);
+        copy.lastResetDay = lastResetDay;
+        return copy;
     }
 
     public UUID getUuid() { return uuid; }
-    public void setName(String name) { this.name = name; }
-    public String getName() { return name; }
+    public synchronized void setName(String name) { this.name = name; }
+    public synchronized String getName() { return name; }
 
     public synchronized long getTotalAfkTime() { return totalAfkTime; }
     public synchronized void setTotalAfkTime(long totalAfkTime) { this.totalAfkTime = totalAfkTime; }
@@ -96,12 +116,8 @@ public class PlayerData {
     public synchronized void removePoolTodayAfkTime(String pondId) { this.pondTodayAfkTime.remove(pondId); }
     public synchronized void clearPoolTodayAfkTime() { this.pondTodayAfkTime.clear(); }
 
-    public synchronized int getDailyItemRollsByPool(String pondId) {
-        return pondTodayItemRolls.getOrDefault(pondId, 0);
-    }
-    public synchronized void addTodayItemRoll(String pondId) {
-        pondTodayItemRolls.merge(pondId, 1, Integer::sum);
-    }
+    public synchronized int getDailyItemRollsByPool(String pondId) { return pondTodayItemRolls.getOrDefault(pondId, 0); }
+    public synchronized void addTodayItemRoll(String pondId) { pondTodayItemRolls.merge(pondId, 1, Integer::sum); }
     public synchronized void setPoolTodayItemRolls(String pondId, int rolls) {
         if (rolls <= 0) pondTodayItemRolls.remove(pondId);
         else pondTodayItemRolls.put(pondId, rolls);
@@ -121,10 +137,8 @@ public class PlayerData {
 
     public synchronized long getTodayExp() { return todayExp; }
     public synchronized void setTodayExp(long todayExp) { this.todayExp = todayExp; }
-
     public synchronized double getTodayMoney() { return todayMoney; }
     public synchronized void setTodayMoney(double todayMoney) { this.todayMoney = todayMoney; }
-
     public synchronized int getTodayPoint() { return todayPoint; }
     public synchronized void setTodayPoint(int todayPoint) { this.todayPoint = todayPoint; }
 
@@ -166,14 +180,45 @@ public class PlayerData {
     public synchronized void setPoolTodayMoney(Map<String, Double> map) { this.pondTodayMoney.clear(); if (map != null) this.pondTodayMoney.putAll(map); }
     public synchronized void setPoolTodayPoint(Map<String, Integer> map) { this.pondTodayPoint.clear(); if (map != null) this.pondTodayPoint.putAll(map); }
 
-    public synchronized Date getLastReset() { return lastReset; }
-    public synchronized void setLastReset(Date lastReset) { this.lastReset = lastReset; }
+    /** 按各池今日数据重新计算今日合计（管理员手动修改某个池的数据后调用）。 */
+    public synchronized void recalculateTodayTotals() {
+        this.todayExp = pondTodayExp.values().stream().mapToLong(Long::longValue).sum();
+        this.todayMoney = roundMoney(pondTodayMoney.values().stream().mapToDouble(Double::doubleValue).sum());
+        this.todayPoint = pondTodayPoint.values().stream().mapToInt(Integer::intValue).sum();
+    }
 
+    public synchronized LocalDate getLastResetDay() { return lastResetDay; }
+    public synchronized void setLastResetDay(LocalDate day) { this.lastResetDay = day == null ? DailyClock.today() : day; }
+
+    /** @deprecated 使用 {@link #getLastResetDay()}。 */
+    @Deprecated
+    public synchronized Date getLastReset() {
+        return Date.from(lastResetDay.atStartOfDay(ZoneId.systemDefault()).toInstant());
+    }
+
+    /** @deprecated 使用 {@link #setLastResetDay(LocalDate)}。 */
+    @Deprecated
+    public synchronized void setLastReset(Date lastReset) {
+        this.lastResetDay = lastReset == null ? DailyClock.today() : DailyClock.dayOf(lastReset.getTime());
+    }
+
+    /** 如果已经进入新的统计日则清空今日数据。 */
     public synchronized void checkAndResetDailyData() {
-        LocalDate lastResetDate = lastReset.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
-        if (!LocalDate.now().equals(lastResetDate)) {
+        resetIfNewDay();
+    }
+
+    /**
+     * 如果已经进入新的统计日则清空今日数据。
+     *
+     * @return 是否发生了重置
+     */
+    public synchronized boolean resetIfNewDay() {
+        LocalDate today = DailyClock.today();
+        if (!today.equals(lastResetDay)) {
             resetDailyData();
+            return true;
         }
+        return false;
     }
 
     public synchronized void resetDailyData() {
@@ -185,7 +230,17 @@ public class PlayerData {
         this.pondTodayPoint.clear();
         this.pondTodayAfkTime.clear();
         this.pondTodayItemRolls.clear();
-        this.lastReset = new Date();
+        this.lastResetDay = DailyClock.today();
+    }
+
+    /** 清空全部数据（总计与今日）。 */
+    public synchronized void resetAll() {
+        resetDailyData();
+        this.totalAfkTime = 0;
+        this.totalXpGained = 0;
+        this.totalMoneyGained = 0.0;
+        this.totalPointGained = 0;
+        this.pondAfkTimes.clear();
     }
 
     private static double roundMoney(double value) {

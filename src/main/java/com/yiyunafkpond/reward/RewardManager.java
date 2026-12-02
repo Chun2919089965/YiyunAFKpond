@@ -2,42 +2,43 @@ package com.yiyunafkpond.reward;
 
 import com.tcoded.folialib.wrapper.task.WrappedTask;
 import com.yiyunafkpond.YiyunAFKpond;
-import com.yiyunafkpond.constants.Constants;
+import com.yiyunafkpond.config.LanguageManager;
+import com.yiyunafkpond.config.Settings;
 import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
+import com.yiyunafkpond.reward.RewardSession.Kind;
 import com.yiyunafkpond.reward.item.ItemRewardService;
 import com.yiyunafkpond.reward.item.ItemRewardSettings;
 import com.yiyunafkpond.scheduler.FoliaSchedulerAdapter;
-import org.bukkit.command.SimpleCommandMap;
+import com.yiyunafkpond.util.NumberRange;
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
+/**
+ * 奖励发放。
+ * <p>
+ * 1.1.0 起由一个每秒执行一次的计时器驱动：每个在池内的玩家各自累计时间，
+ * 待满对应间隔才发放（Folia 下每个玩家在自己所在的区域线程上处理）。
+ * 修改间隔、开关奖励都即时生效，不再需要重启任务。
+ */
 public class RewardManager {
+    private static final long LIMIT_MESSAGE_COOLDOWN_MS = 60_000L;
+
     private final YiyunAFKpond plugin;
     private final Map<String, RewardType> rewardTypes = new ConcurrentHashMap<>();
-    private final Random random = new Random();
-
-    private final Map<String, WrappedTask> expTasks = new ConcurrentHashMap<>();
-    private final Map<String, WrappedTask> moneyTasks = new ConcurrentHashMap<>();
-    private final Map<String, WrappedTask> pointTasks = new ConcurrentHashMap<>();
-    private final Map<String, WrappedTask> commandTasks = new ConcurrentHashMap<>();
-    private final Map<String, WrappedTask> itemTasks = new ConcurrentHashMap<>();
-
-    private final Map<String, Long> expNextEpochSec = new ConcurrentHashMap<>();
-    private final Map<String, Long> moneyNextEpochSec = new ConcurrentHashMap<>();
-    private final Map<String, Long> pointNextEpochSec = new ConcurrentHashMap<>();
-    private final Map<String, Long> commandNextEpochSec = new ConcurrentHashMap<>();
-    private final Map<String, Long> itemNextEpochSec = new ConcurrentHashMap<>();
+    private final Map<UUID, RewardSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastLimitMessage = new ConcurrentHashMap<>();
     private final ItemRewardService itemRewardService;
-
-    private final Map<UUID, Long> lastLimitMessageTime = new ConcurrentHashMap<>();
-    private static final long LIMIT_MESSAGE_COOLDOWN_MS = 30000L;
-
-    private WrappedTask afkTimeTask;
+    private WrappedTask ticker;
 
     public RewardManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
@@ -48,501 +49,292 @@ public class RewardManager {
     }
 
     public void registerRewardType(RewardType type) {
-        rewardTypes.put(type.getName().toLowerCase(), type);
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("已注册奖励类型: " + type.getName());
-        }
+        rewardTypes.put(type.getName().toLowerCase(java.util.Locale.ROOT), type);
     }
 
-    private List<Player> getPlayersInPond(Pond pond) {
-        return plugin.getPondManager().getPlayersInPond(pond);
-    }
+    // ==================== 计时器 ====================
 
     public void startAllRewardTasks() {
         stopAllRewardTasks();
-
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("启动所有池的奖励任务...");
-        }
-
-        int poolCount = 0;
-        for (Pond pond : plugin.getPondManager().getAllPonds()) {
-            if (pond.isEnabled()) {
-                startPoolRewardTasks(pond);
-                poolCount++;
-            }
-        }
-
-        startAfkTimeTask();
-
-        if (plugin.isDebugMode()) {
-            plugin.getLogger().info("已启动 " + poolCount + " 个池的奖励任务");
-        }
+        ticker = plugin.getSchedulerManager().getAdapter().runSyncRepeating(this::tickAll, 20L, 20L);
     }
 
     public void stopAllRewardTasks() {
-        cancelAllTasks(expTasks);
-        cancelAllTasks(moneyTasks);
-        cancelAllTasks(pointTasks);
-        cancelAllTasks(commandTasks);
-        cancelAllTasks(itemTasks);
-
-        expNextEpochSec.clear();
-        moneyNextEpochSec.clear();
-        pointNextEpochSec.clear();
-        commandNextEpochSec.clear();
-        itemNextEpochSec.clear();
-
-        if (afkTimeTask != null) {
-            afkTimeTask.cancel();
-            afkTimeTask = null;
+        if (ticker != null) {
+            ticker.cancel();
+            ticker = null;
         }
-    }
-
-    private void cancelAllTasks(Map<String, WrappedTask> tasks) {
-        for (WrappedTask task : tasks.values()) {
-            if (task != null) task.cancel();
-        }
-        tasks.clear();
-    }
-
-    public void startPoolRewardTasks(Pond pond) {
-        if (pond == null || !pond.isEnabled()) {
-            if (pond != null) stopPoolRewardTasks(pond);
-            return;
-        }
-
-        String poolId = pond.getId();
-        plugin.debug("为挂机池 " + poolId + " 启动奖励任务");
-
-        cancelTask(expTasks, poolId);
-        cancelTask(moneyTasks, poolId);
-        cancelTask(pointTasks, poolId);
-        cancelTask(commandTasks, poolId);
-        cancelTask(itemTasks, poolId);
-
-        expNextEpochSec.remove(poolId);
-        moneyNextEpochSec.remove(poolId);
-        pointNextEpochSec.remove(poolId);
-        commandNextEpochSec.remove(poolId);
-        itemNextEpochSec.remove(poolId);
-
-        startExpTask(pond);
-        startMoneyTask(pond);
-        startPointTask(pond);
-        startCommandTask(pond);
-        startItemTask(pond);
-
-        plugin.debug("挂机池 " + poolId + " 奖励任务启动完成");
-    }
-
-    private void cancelTask(Map<String, WrappedTask> tasks, String poolId) {
-        WrappedTask task = tasks.remove(poolId);
-        if (task != null) task.cancel();
-    }
-
-    public void stopPoolRewardTasks(Pond pond) {
-        String poolId = pond.getId();
-        cancelTask(expTasks, poolId);
-        cancelTask(moneyTasks, poolId);
-        cancelTask(pointTasks, poolId);
-        cancelTask(commandTasks, poolId);
-        cancelTask(itemTasks, poolId);
-
-        expNextEpochSec.remove(poolId);
-        moneyNextEpochSec.remove(poolId);
-        pointNextEpochSec.remove(poolId);
-        commandNextEpochSec.remove(poolId);
-        itemNextEpochSec.remove(poolId);
     }
 
     public void restartAllRewardTasks() {
-        plugin.getLogger().info("重启所有奖励任务...");
-        stopAllRewardTasks();
-
-        for (Pond pond : plugin.getPondManager().getAllPonds()) {
-            if (pond.isEnabled()) {
-                startPoolRewardTasks(pond);
-            }
-        }
-
-        startAfkTimeTask();
-        plugin.getLogger().info("所有奖励任务已重启完成！");
+        startAllRewardTasks();
     }
 
     public void rebuildRewardTasks() {
         startAllRewardTasks();
     }
 
-    private void startAfkTimeTask() {
-        if (afkTimeTask != null) {
-            afkTimeTask.cancel();
-            afkTimeTask = null;
-        }
+    /** @deprecated 1.1.0 起所有池共用一个计时器，无需单独启动。 */
+    @Deprecated
+    public void startPoolRewardTasks(Pond pond) {
+    }
 
+    /** @deprecated 1.1.0 起所有池共用一个计时器，无需单独停止。 */
+    @Deprecated
+    public void stopPoolRewardTasks(Pond pond) {
+    }
+
+    // ==================== 会话 ====================
+
+    /** 玩家进入池时开始计时；resumed 不为空表示在宽限时间内回到了同一个池，继续之前的进度。 */
+    public void beginSession(UUID uuid, String pondId, RewardSession resumed) {
+        sessions.put(uuid, resumed != null && resumed.getPondId().equals(pondId) ? resumed : new RewardSession(pondId));
+    }
+
+    public RewardSession endSession(UUID uuid) {
+        return sessions.remove(uuid);
+    }
+
+    public RewardSession getSession(UUID uuid) {
+        return sessions.get(uuid);
+    }
+
+    public void cleanupPlayerData(UUID uuid) {
+        sessions.remove(uuid);
+        lastLimitMessage.keySet().removeIf(key -> key.startsWith(uuid.toString()));
+    }
+
+    /** 玩家距离指定奖励的下一次发放还有多少秒；不在池内或该奖励未开启返回 -1。 */
+    public long getSecondsUntil(UUID uuid, Kind kind) {
+        RewardSession session = sessions.get(uuid);
+        if (session == null) return -1;
+        Pond pond = plugin.getPondManager().getPond(session.getPondId());
+        if (pond == null) return -1;
+        long interval = intervalOf(pond, kind);
+        return interval <= 0 ? -1 : session.remaining(kind, interval);
+    }
+
+    /** 最近的一次奖励还有多少秒；没有任何奖励时返回 -1。 */
+    public long getSecondsUntilNextReward(UUID uuid) {
+        long best = Long.MAX_VALUE;
+        for (Kind kind : Kind.values()) {
+            long seconds = getSecondsUntil(uuid, kind);
+            if (seconds > 0) best = Math.min(best, seconds);
+        }
+        return best == Long.MAX_VALUE ? -1 : best;
+    }
+
+    /** 兼容旧接口：池内玩家中最近一次奖励的剩余秒数。 */
+    public int getNextRemainingSeconds(String poolId) {
+        long best = Long.MAX_VALUE;
+        for (Map.Entry<UUID, RewardSession> entry : sessions.entrySet()) {
+            if (!entry.getValue().getPondId().equals(poolId)) continue;
+            long seconds = getSecondsUntilNextReward(entry.getKey());
+            if (seconds > 0) best = Math.min(best, seconds);
+        }
+        return best == Long.MAX_VALUE ? 0 : (int) best;
+    }
+
+    /** 奖励间隔（秒）；未开启返回 0。 */
+    public static long intervalOf(Pond pond, Kind kind) {
+        return switch (kind) {
+            case EXP -> pond.isExpEnabled() ? pond.getExpInterval() : 0;
+            case MONEY -> pond.isMoneyEnabled() ? pond.getMoneyInterval() : 0;
+            case POINTS -> pond.isPointEnabled() ? pond.getPointInterval() : 0;
+            case ITEMS -> {
+                ItemRewardSettings items = pond.getItemRewardSettings();
+                yield items.isEnabled() && items.hasEnabledEntries() ? items.getIntervalSeconds() : 0;
+            }
+            case COMMANDS -> pond.isCommandsEnabled() && !pond.getCommands().isEmpty() ? pond.getCommandInterval() : 0;
+        };
+    }
+
+    // ==================== 每秒处理 ====================
+
+    private void tickAll() {
         FoliaSchedulerAdapter adapter = plugin.getSchedulerManager().getAdapter();
-        afkTimeTask = adapter.runSyncRepeating(() -> {
-            for (Pond pond : plugin.getPondManager().getAllPonds()) {
-                if (!pond.isEnabled()) continue;
+        for (Map.Entry<UUID, RewardSession> entry : sessions.entrySet()) {
+            Player player = plugin.getServer().getPlayer(entry.getKey());
+            if (player == null || !player.isOnline()) continue;
+            RewardSession session = entry.getValue();
+            adapter.runForEntity(player, () -> tickPlayer(player, session));
+        }
+    }
 
-                List<Player> players = getPlayersInPond(pond);
-                for (Player player : players) {
-                    PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-                    if (data != null && isEligibleForReward(player, data, pond)) {
-                        data.addAfkTime(Constants.MILLISECONDS_PER_SECOND);
-                        data.addPondAfkTime(pond.getId(), Constants.MILLISECONDS_PER_SECOND);
-                    }
-                }
+    private void tickPlayer(Player player, RewardSession session) {
+        if (sessions.get(player.getUniqueId()) != session) return;
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        Pond pond = plugin.getPondManager().getPond(session.getPondId());
+        if (data == null || pond == null || !isEligibleForReward(player, data, pond)) return;
+
+        if (data.resetIfNewDay()) plugin.getUiManager().markDirty(player);
+        data.addAfkTime(1000L);
+        data.addPondAfkTime(pond.getId(), 1000L);
+
+        List<Component> granted = new ArrayList<>();
+        for (Kind kind : Kind.values()) {
+            long interval = intervalOf(pond, kind);
+            if (interval <= 0) {
+                session.reset(kind);
+                continue;
             }
-        }, Constants.TICKS_PER_SECOND, Constants.TICKS_PER_SECOND);
-    }
-
-    // ==================== 统一奖励任务模板 ====================
-
-    /**
-     * 每玩家奖励处理回调。
-     * @return true 表示实际发放了奖励（触发保存和 UI 刷新）
-     */
-    @FunctionalInterface
-    private interface RewardProcessor {
-        boolean process(Player player, PlayerData data, Pond pond);
-    }
-
-    /**
-     * 统一的奖励任务启动模板，消除 exp/money/point 三类任务间的重复代码。
-     */
-    private void startTypedRewardTask(Pond pond, boolean enabled, long intervalTicks,
-                                       Map<String, WrappedTask> taskMap,
-                                       Map<String, Long> nextEpochMap,
-                                       RewardProcessor processor) {
-        if (!enabled) return;
-
-        String poolId = pond.getId();
-        if (intervalTicks <= 0) {
-            plugin.getLogger().warning("奖励间隔 <= 0，跳过 - 池ID: " + poolId);
-            return;
-        }
-
-        long intervalSec = intervalTicks / Constants.TICKS_PER_SECOND;
-        nextEpochMap.put(poolId, epochSec() + intervalSec);
-
-        FoliaSchedulerAdapter adapter = plugin.getSchedulerManager().getAdapter();
-        WrappedTask task = adapter.runSyncRepeating(() -> {
-            List<Player> players = getPlayersInPond(pond);
-            if (players.isEmpty()) return;
-
-            for (Player player : players) {
-                PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-                if (playerData == null || !isEligibleForReward(player, playerData, pond)) continue;
-                playerData.checkAndResetDailyData();
-
-                if (processor.process(player, playerData, pond)) {
-                    playerData.setLastRewardTime(System.currentTimeMillis());
-                    plugin.getDataManager().queuePlayerDataSave(playerData);
-                    plugin.getUiManager().markDirty(player);
-                }
+            if (!session.tick(kind, interval)) continue;
+            switch (kind) {
+                case EXP -> grantExp(player, data, pond, granted);
+                case MONEY -> grantMoney(player, data, pond, granted);
+                case POINTS -> grantPoints(player, data, pond, granted);
+                case ITEMS -> itemRewardService.processScheduledRolls(player, data, pond, granted);
+                case COMMANDS -> runCommands(player, pond);
             }
-
-            nextEpochMap.put(poolId, epochSec() + intervalSec);
-        }, 1L, intervalTicks);
-
-        taskMap.put(poolId, task);
-    }
-
-    // ==================== 各类型奖励任务（仅保留类型特有逻辑） ====================
-
-    private void startExpTask(Pond pond) {
-        startTypedRewardTask(pond, pond.isExpEnabled(), getExpIntervalTicks(pond),
-                expTasks, expNextEpochSec, (player, data, p) -> {
-            long amount = calculateExperienceAmount(p);
-            amount = (long) (amount * p.getXpRate());
-            if (amount <= 0) return false;
-
-            String poolId = p.getId();
-            long serverMax = plugin.getConfig().getLong("server-limits.total-exp-daily", 0);
-            long poolMax = p.getExpMaxDaily();
-            long capped = capReward(amount, data.getTodayExp(), serverMax,
-                    data.getDailyExpByPool(poolId), poolMax,
-                    plugin.getLanguageManager().getMessage("player.total-exp-limit"),
-                    p.getExpLimitMessage(), player);
-            if (capped <= 0) return false;
-
-            player.giveExp((int) Math.min(capped, Integer.MAX_VALUE), p.isExpApplyMending());
-            plugin.sendPlayerMessage(player, p.getExpRewardMessage()
-                    .replace("{xp_amount}", String.valueOf(capped)));
-            data.addXpGained(capped);
-            data.addTodayExp(poolId, capped);
-            return true;
-        });
-    }
-
-    private void startMoneyTask(Pond pond) {
-        startTypedRewardTask(pond, pond.isMoneyEnabled(),
-                pond.getMoneyInterval() * Constants.TICKS_PER_SECOND,
-                moneyTasks, moneyNextEpochSec, (player, data, p) -> {
-            double amount = calculateMoneyAmount(p);
-            if (amount < Constants.MIN_REWARD_AMOUNT) return false;
-
-            String poolId = p.getId();
-            double serverMax = plugin.getConfig().getDouble("server-limits.total-money-daily", 0.0);
-            double poolMax = p.getMoneyMaxDaily();
-            double capped = capRewardDouble(amount, data.getTodayMoney(), serverMax,
-                    data.getDailyMoneyByPool(poolId), poolMax,
-                    plugin.getLanguageManager().getMessage("player.total-money-limit"),
-                    p.getMoneyLimitMessage(), player);
-            if (capped < Constants.MIN_REWARD_AMOUNT) return false;
-
-            if (!plugin.getHookManager().depositMoney(player, capped)) return false;
-
-            plugin.sendPlayerMessage(player, p.getMoneyRewardMessage()
-                    .replace("{money_amount}", String.format("%.2f", capped)));
-            data.addMoneyGained(capped);
-            data.addTodayMoney(poolId, capped);
-            return true;
-        });
-    }
-
-    private void startPointTask(Pond pond) {
-        startTypedRewardTask(pond, pond.isPointEnabled(),
-                pond.getPointInterval() * Constants.TICKS_PER_SECOND,
-                pointTasks, pointNextEpochSec, (player, data, p) -> {
-            int amount = calculatePointAmount(p);
-            if (amount < 1) return false;
-
-            String poolId = p.getId();
-            double serverMax = plugin.getConfig().getDouble("server-limits.total-point-daily", 0.0);
-            double poolMax = p.getPointMaxDaily();
-            int capped = capRewardInt(amount, data.getTodayPoint(), serverMax,
-                    data.getDailyPointByPool(poolId), poolMax,
-                    plugin.getLanguageManager().getMessage("player.total-point-limit"),
-                    p.getPointLimitMessage(), player);
-            if (capped < 1) return false;
-
-            if (!plugin.getHookManager().depositPoint(player, capped)) return false;
-
-            plugin.sendPlayerMessage(player, p.getPointRewardMessage()
-                    .replace("{point_amount}", String.valueOf(capped)));
-            data.addPointGained(capped);
-            data.addTodayPoint(poolId, capped);
-            return true;
-        });
-    }
-
-    private void startCommandTask(Pond pond) {
-        String poolId = pond.getId();
-        cancelTask(commandTasks, poolId);
-
-        List<String> cmds = pond.getCommands();
-        if (cmds == null || cmds.isEmpty()) return;
-
-        long intervalSec = pond.getCommandInterval();
-        if (intervalSec <= 0) return;
-
-        long intervalTicks = intervalSec * Constants.TICKS_PER_SECOND;
-        commandNextEpochSec.put(poolId, epochSec() + intervalSec);
-
-        FoliaSchedulerAdapter adapter = plugin.getSchedulerManager().getAdapter();
-        WrappedTask task = adapter.runSyncRepeating(() -> {
-            List<Player> players = getPlayersInPond(pond);
-            if (players.isEmpty()) return;
-
-            for (Player player : players) {
-                PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-                if (playerData == null || !isEligibleForReward(player, playerData, pond)) continue;
-
-                for (String cmd : cmds) {
-                    String processed = null;
-                    try {
-                        processed = processCommandVariables(cmd, player, pond);
-                        SimpleCommandMap commandMap = (SimpleCommandMap) plugin.getServer().getCommandMap();
-                        commandMap.dispatch(plugin.getServer().getConsoleSender(),
-                                processed.startsWith("/") ? processed.substring(1) : processed);
-                    } catch (Exception e) {
-                        plugin.getLogger().warning("执行命令失败: "
-                                + (processed != null ? processed : cmd) + ", 错误: " + e.getMessage());
-                    }
-                }
-            }
-
-            commandNextEpochSec.put(poolId, epochSec() + intervalSec);
-        }, 1L, intervalTicks);
-
-        commandTasks.put(poolId, task);
-    }
-
-    private void startItemTask(Pond pond) {
-        String poolId = pond.getId();
-        cancelTask(itemTasks, poolId);
-
-        ItemRewardSettings settings = pond.getItemRewardSettings();
-        if (!settings.isEnabled() || !settings.hasEnabledEntries()) return;
-
-        long intervalSec = settings.getIntervalSeconds();
-        if (intervalSec <= 0L) {
-            plugin.getLogger().warning("物品奖励间隔 <= 0，跳过 - 池ID: " + poolId);
-            return;
         }
 
-        long intervalTicks = intervalSec * Constants.TICKS_PER_SECOND;
-        itemNextEpochSec.put(poolId, epochSec() + intervalSec);
-        FoliaSchedulerAdapter adapter = plugin.getSchedulerManager().getAdapter();
-        WrappedTask task = adapter.runSyncRepeating(() -> {
-            for (Player player : getPlayersInPond(pond)) {
-                adapter.runAtEntity(player, () -> {
-                    PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-                    if (data == null || !isEligibleForReward(player, data, pond)) return;
-                    data.checkAndResetDailyData();
-                    if (itemRewardService.processScheduledRolls(player, data, pond)) {
-                        data.setLastRewardTime(System.currentTimeMillis());
-                        plugin.getDataManager().queuePlayerDataSave(data);
-                        plugin.getUiManager().markDirty(player);
-                    }
-                });
-            }
-            itemNextEpochSec.put(poolId, epochSec() + intervalSec);
-        }, 1L, intervalTicks);
-        itemTasks.put(poolId, task);
-    }
-
-    private long capReward(long amount, long todayTotal, long serverMax, long todayPool, long poolMax,
-                           String serverLimitMsg, String poolLimitMsg, Player player) {
-        if (serverMax > 0 && todayTotal >= serverMax) {
-            sendLimitMessage(player, serverLimitMsg);
-            return -1;
+        plugin.getDataManager().markDirty(data);
+        if (!granted.isEmpty()) {
+            data.setLastRewardTime(System.currentTimeMillis());
+            plugin.getUiManager().markDirty(player);
+            plugin.getUiManager().notifyRewards(player, granted);
         }
-        if (poolMax > 0 && todayPool >= poolMax) {
-            sendLimitMessage(player, poolLimitMsg);
-            return -1;
-        }
-        if (serverMax > 0 && todayTotal + amount > serverMax) amount = serverMax - todayTotal;
-        if (poolMax > 0 && todayPool + amount > poolMax) amount = poolMax - todayPool;
-        return amount;
-    }
-
-    private double capRewardDouble(double amount, double todayTotal, double serverMax, double todayPool, double poolMax,
-                                    String serverLimitMsg, String poolLimitMsg, Player player) {
-        if (serverMax > 0 && todayTotal >= serverMax) {
-            sendLimitMessage(player, serverLimitMsg);
-            return -1;
-        }
-        if (poolMax > 0 && todayPool >= poolMax) {
-            sendLimitMessage(player, poolLimitMsg);
-            return -1;
-        }
-        if (serverMax > 0 && todayTotal + amount > serverMax) amount = roundMoney(serverMax - todayTotal);
-        if (poolMax > 0 && todayPool + amount > poolMax) amount = roundMoney(poolMax - todayPool);
-        return roundMoney(amount);
-    }
-
-    private int capRewardInt(int amount, double todayTotal, double serverMax, double todayPool, double poolMax,
-                              String serverLimitMsg, String poolLimitMsg, Player player) {
-        if (serverMax > 0 && todayTotal >= serverMax) {
-            sendLimitMessage(player, serverLimitMsg);
-            return -1;
-        }
-        if (poolMax > 0 && todayPool >= poolMax) {
-            sendLimitMessage(player, poolLimitMsg);
-            return -1;
-        }
-        if (serverMax > 0 && todayTotal + amount > serverMax) amount = (int)(serverMax - todayTotal);
-        if (poolMax > 0 && todayPool + amount > poolMax) amount = (int)(poolMax - todayPool);
-        return amount;
-    }
-
-    private void sendLimitMessage(Player player, String message) {
-        UUID uuid = player.getUniqueId();
-        long now = System.currentTimeMillis();
-        boolean shouldSend = lastLimitMessageTime.compute(uuid, (key, lastTime) -> {
-            if (lastTime == null || now - lastTime > LIMIT_MESSAGE_COOLDOWN_MS) {
-                return now;
-            }
-            return lastTime;
-        }).equals(now);
-        if (shouldSend) {
-            plugin.sendPlayerMessage(player, message);
-        }
-    }
-
-    public void cleanupPlayerData(UUID playerId) {
-        lastLimitMessageTime.remove(playerId);
-    }
-
-    private long getExpIntervalTicks(Pond pond) {
-        String distributionMode = pond.getExpDistributionMode();
-        if (distributionMode != null && distributionMode.equalsIgnoreCase("continuous")) {
-            return Constants.TICKS_PER_SECOND;
-        }
-        return pond.getExpInterval() * Constants.TICKS_PER_SECOND;
     }
 
     /**
-     * 检查玩家是否有资格获得奖励。
-     * 同时验证：
-     * 1. 玩家是否真实位于挂机池区域内（防止传送后状态未清理的奖励泄漏）
-     * 2. 玩家是否拥有进入该池的权限
+     * 发奖前复核：玩家确实在池内（含坐椅子的放宽判定）、仍有进入权限、未超出同 IP 限制。
      */
-    private boolean isEligibleForReward(Player player, PlayerData playerData, Pond pond) {
+    private boolean isEligibleForReward(Player player, PlayerData data, Pond pond) {
         return player.isOnline()
                 && pond.isEnabled()
-                && playerData.isAfk()
-                && pond.getId().equals(playerData.getCurrentPondId())
+                && data.isAfk()
+                && pond.getId().equals(data.getCurrentPondId())
                 && plugin.getPondManager().isPlayerTracked(pond.getId(), player.getUniqueId())
-                && pond.isInPond(player.getLocation())
+                && plugin.getPondManager().isPlayerInside(player, pond)
                 && plugin.getSecurityManager().canPlayerEnterPool(player, pond)
                 && plugin.getSecurityManager().canPlayerEnterPoolByIp(player, pond);
     }
 
-    private long calculateExperienceAmount(Pond pond) {
-        if (pond.getExpRewardMode().equalsIgnoreCase("fixed")) {
-            return pond.getExpFixedAmount();
-        }
-        long min = Math.max(1, pond.getExpRandomMin());
-        long max = Math.max(min, pond.getExpRandomMax());
-        if (min == max) return min;
-        long range = max - min + 1;
-        if (range <= 0) return min;
-        return min + (Math.abs(random.nextLong()) % range);
+    // ==================== 各类奖励 ====================
+
+    private void grantExp(Player player, PlayerData data, Pond pond, List<Component> granted) {
+        long amount = (long) Math.floor(roll(pond.getExpRange(), true) * pond.getXpRate());
+        if (amount <= 0) return;
+        Settings settings = plugin.getConfigManager().getSettings();
+        long capped = (long) cap(player, pond, "exp", amount, data.getTodayExp(), settings.serverExpLimit,
+                data.getDailyExpByPool(pond.getId()), pond.getExpMaxDaily());
+        if (capped <= 0) return;
+
+        player.giveExp((int) Math.min(capped, Integer.MAX_VALUE), pond.isExpApplyMending());
+        data.addXpGained(capped);
+        data.addTodayExp(pond.getId(), capped);
+        granted.add(rewardPart(pond, "exp-reward", String.valueOf(capped), "xp_amount"));
     }
 
-    private double calculateMoneyAmount(Pond pond) {
-        double amount;
-        if (pond.getMoneyRewardMode().equalsIgnoreCase("fixed")) {
-            amount = pond.getMoneyFixedAmount();
-        } else {
-            double min = Math.max(Constants.MIN_REWARD_AMOUNT, pond.getMoneyRandomMin());
-            double max = Math.max(min, pond.getMoneyRandomMax());
-            amount = min + random.nextDouble() * (max - min);
-        }
-        amount = Math.max(Constants.MIN_REWARD_AMOUNT, amount);
-        return roundMoney(amount * pond.getMoneyRate());
+    private void grantMoney(Player player, PlayerData data, Pond pond, List<Component> granted) {
+        if (!player.hasPermission("yiyunafkpond.reward.money")) return;
+        double amount = roundMoney(roll(pond.getMoneyRange(), false) * pond.getMoneyRate());
+        if (amount < 0.01) return;
+        Settings settings = plugin.getConfigManager().getSettings();
+        double capped = roundMoney(cap(player, pond, "money", amount, data.getTodayMoney(), settings.serverMoneyLimit,
+                data.getDailyMoneyByPool(pond.getId()), pond.getMoneyMaxDaily()));
+        if (capped < 0.01) return;
+        if (!plugin.getHookManager().depositMoney(player, capped)) return;
+
+        data.addMoneyGained(capped);
+        data.addTodayMoney(pond.getId(), capped);
+        granted.add(rewardPart(pond, "money-reward", formatMoney(capped), "money_amount"));
     }
-    
+
+    private void grantPoints(Player player, PlayerData data, Pond pond, List<Component> granted) {
+        if (!player.hasPermission("yiyunafkpond.reward.point")) return;
+        int amount = (int) Math.floor(roll(pond.getPointRange(), true) * pond.getPointRate());
+        if (amount < 1) return;
+        Settings settings = plugin.getConfigManager().getSettings();
+        int capped = (int) cap(player, pond, "points", amount, data.getTodayPoint(), settings.serverPointLimit,
+                data.getDailyPointByPool(pond.getId()), pond.getPointMaxDaily());
+        if (capped < 1) return;
+        if (!plugin.getHookManager().depositPoint(player, capped)) return;
+
+        data.addPointGained(capped);
+        data.addTodayPoint(pond.getId(), capped);
+        granted.add(rewardPart(pond, "points-reward", String.valueOf(capped), "point_amount"));
+    }
+
+    private Component rewardPart(Pond pond, String messageKey, String amount, String legacyPlaceholder) {
+        return plugin.getLanguageManager().render(pond.getEffectiveMessage(messageKey),
+                "amount", amount, legacyPlaceholder, amount,
+                "pool_name", pond.getName(), "pool_id", pond.getId());
+    }
+
+    private void runCommands(Player player, Pond pond) {
+        if (!player.hasPermission("yiyunafkpond.reward.commands")) return;
+        List<String> commands = List.copyOf(pond.getCommands());
+        String name = player.getName();
+        String uuid = player.getUniqueId().toString();
+        plugin.getSchedulerManager().getAdapter().runGlobal(() -> {
+            for (String command : commands) {
+                String processed = command.replace("{player}", name)
+                        .replace("{uuid}", uuid)
+                        .replace("{pool_id}", pond.getId())
+                        .replace("{pool_name}", pond.getName());
+                if (processed.startsWith("/")) processed = processed.substring(1);
+                try {
+                    plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), processed);
+                } catch (Exception e) {
+                    plugin.getLogger().warning("执行奖励命令失败: " + processed + " - " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    /**
+     * 按全服上限和池上限截断奖励数量；已经到上限时发送提示并返回 0。
+     */
+    private double cap(Player player, Pond pond, String type, double amount, double todayTotal, double serverMax,
+                       double todayPool, double poolMax) {
+        if (serverMax > 0 && todayTotal >= serverMax) {
+            sendLimitMessage(player, "server-" + type, plugin.getLanguageManager().raw("limit.server-" + type), pond);
+            return 0;
+        }
+        if (poolMax > 0 && todayPool >= poolMax) {
+            sendLimitMessage(player, pond.getId() + "-" + type, pond.getEffectiveMessage(type + "-limit"), pond);
+            return 0;
+        }
+        double result = amount;
+        if (serverMax > 0 && todayTotal + result > serverMax) result = serverMax - todayTotal;
+        if (poolMax > 0 && todayPool + result > poolMax) result = poolMax - todayPool;
+        return Math.max(0, result);
+    }
+
+    /** 同一种上限提示每分钟最多一次。 */
+    private void sendLimitMessage(Player player, String key, String template, Pond pond) {
+        String cooldownKey = player.getUniqueId() + ":" + key;
+        long now = System.currentTimeMillis();
+        Long last = lastLimitMessage.get(cooldownKey);
+        if (last != null && now - last < LIMIT_MESSAGE_COOLDOWN_MS) return;
+        lastLimitMessage.put(cooldownKey, now);
+        plugin.getUiManager().notify(player, plugin.getConfigManager().getSettings().limitChannel,
+                plugin.getLanguageManager().render(template, "pool_name", pond.getName(), "pool_id", pond.getId()));
+    }
+
+    // ==================== 工具 ====================
+
+    private static double roll(NumberRange range, boolean integer) {
+        if (range.isFixed()) return range.min();
+        if (integer) {
+            long min = (long) Math.floor(range.min());
+            long max = (long) Math.floor(range.max());
+            return max <= min ? min : ThreadLocalRandom.current().nextLong(min, max + 1);
+        }
+        return ThreadLocalRandom.current().nextDouble(range.min(), Math.nextUp(range.max()));
+    }
+
     private static double roundMoney(double value) {
         return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 
-    private int calculatePointAmount(Pond pond) {
-        int amount;
-        if (pond.getPointRewardMode().equalsIgnoreCase("fixed")) {
-            amount = (int) pond.getPointFixedAmount();
-        } else {
-            int min = Math.max(1, (int) pond.getPointRandomMin());
-            int max = Math.max(min, (int) pond.getPointRandomMax());
-            amount = min + random.nextInt(max - min + 1);
-        }
-        return Math.max(1, (int) Math.round(amount * pond.getPointRate()));
-    }
-
-    private String processCommandVariables(String command, Player player, Pond pond) {
-        return command
-                .replace("{player}", player.getName())
-                .replace("{uuid}", player.getUniqueId().toString())
-                .replace("{pool_id}", pond.getId())
-                .replace("{pool_name}", pond.getName());
+    public static String formatMoney(double value) {
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).toPlainString();
     }
 
     public void giveReward(Player player, String rewardType, long amount, Pond pond) {
-        RewardType type = rewardTypes.get(rewardType.toLowerCase());
+        RewardType type = rewardTypes.get(rewardType.toLowerCase(java.util.Locale.ROOT));
         if (type != null) {
             type.giveReward(player, amount, pond);
         } else {
@@ -551,7 +343,7 @@ public class RewardManager {
     }
 
     public void giveReward(Player player, String rewardType, double amount, Pond pond) {
-        RewardType type = rewardTypes.get(rewardType.toLowerCase());
+        RewardType type = rewardTypes.get(rewardType.toLowerCase(java.util.Locale.ROOT));
         if (type != null) {
             type.giveReward(player, amount, pond);
         } else {
@@ -567,20 +359,10 @@ public class RewardManager {
         return itemRewardService;
     }
 
-    public int getNextRemainingSeconds(String poolId) {
-        long now = epochSec();
-        int best = Integer.MAX_VALUE;
-
-        for (Map<String, Long> nextMap : List.of(expNextEpochSec, moneyNextEpochSec, pointNextEpochSec,
-                commandNextEpochSec, itemNextEpochSec)) {
-            Long time = nextMap.get(poolId);
-            if (time != null) best = Math.min(best, (int) Math.max(0L, time - now));
-        }
-
-        return best == Integer.MAX_VALUE ? 0 : Math.max(1, best);
-    }
-
-    private static long epochSec() {
-        return System.currentTimeMillis() / Constants.MILLISECONDS_PER_SECOND;
+    /** 渲染一条奖励提示的辅助方法，供 RewardType 实现使用。 */
+    Component renderPart(Pond pond, String messageKey, String amount) {
+        LanguageManager lang = plugin.getLanguageManager();
+        return lang.render(pond.getEffectiveMessage(messageKey), "amount", amount,
+                "pool_name", pond.getName(), "pool_id", pond.getId());
     }
 }

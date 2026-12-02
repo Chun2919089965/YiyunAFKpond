@@ -5,6 +5,9 @@ import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import org.bukkit.entity.Player;
 
+import java.util.List;
+
+/** 供其他插件通过 {@link RewardManager#giveReward} 直接发放经验（不受间隔和上限限制）。 */
 public class XpReward implements RewardType {
     private final YiyunAFKpond plugin;
 
@@ -18,17 +21,16 @@ public class XpReward implements RewardType {
     @Override
     public void giveReward(Player player, long amount, Pond pond) {
         if (amount <= 0) return;
-        PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-        if (playerData == null) return;
-
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        if (data == null) return;
         player.giveExp((int) Math.min(amount, Integer.MAX_VALUE), pond.isExpApplyMending());
-
-        plugin.sendPlayerMessage(player, pond.getExpRewardMessage().replace("{xp_amount}", String.valueOf(amount)));
-        playerData.addXpGained(amount);
-        playerData.addTodayExp(pond.getId(), amount);
-        playerData.setLastRewardTime(System.currentTimeMillis());
-        plugin.getDataManager().queuePlayerDataSave(playerData);
+        data.addXpGained(amount);
+        data.addTodayExp(pond.getId(), amount);
+        data.setLastRewardTime(System.currentTimeMillis());
+        plugin.getDataManager().markDirty(data);
         plugin.getUiManager().markDirty(player);
+        plugin.getUiManager().notifyRewards(player,
+                List.of(plugin.getRewardManager().renderPart(pond, "exp-reward", String.valueOf(amount))));
     }
 
     @Override

@@ -1,86 +1,108 @@
 package com.yiyunafkpond.pond;
 
 import com.yiyunafkpond.reward.item.ItemRewardSettings;
+import com.yiyunafkpond.util.NumberRange;
 import org.bukkit.Location;
 import org.bukkit.World;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
-
-
+/**
+ * 挂机池。对外 API（getter/setter）与 1.0.x 保持兼容。
+ */
 public class Pond {
-    private String id;                  // 池唯一标识
-    private String name;                // 池名称
-    private World world;                // 所属世界
-    private Location minPoint;          // 最小点
-    private Location maxPoint;          // 最大点
-    private boolean enabled;            // 是否启用
-    private double xpRate;              // 经验倍率
-    private double moneyRate;           // 金币倍率
-    private double pointRate;           // 点券倍率
-    
-    // 奖励开关
-    private boolean expEnabled;         // 是否启用经验奖励
-    private boolean moneyEnabled;       // 是否启用金币奖励
-    private boolean pointEnabled;       // 是否启用点券奖励
-    private final ItemRewardSettings itemRewardSettings;
-    
-    private Map<String, Double> customRewards;  // 自定义奖励
-    
-    // 经验相关
-    private String expDistributionMode; // 经验分布模式：continuous 或 interval
-    private long expInterval;           // 经验发放间隔（秒）
-    private String expRewardMode;       // 经验奖励模式：random 或 fixed
-    private long expRandomMin;          // 经验随机奖励最小值
-    private long expRandomMax;          // 经验随机奖励最大值
-    private long expFixedAmount;        // 经验固定奖励值
-    private long expMaxDaily;           // 每日经验上限
-    private boolean expApplyMending;    // 经验是否触发经验修补
-    
-    // 金币相关
-    private String moneyRewardMode;     // 金币奖励模式：random 或 fixed
-    private double moneyRandomMin;      // 金币随机奖励最小值（元）
-    private double moneyRandomMax;      // 金币随机奖励最大值（元）
-    private double moneyFixedAmount;    // 金币固定奖励值（元）
-    private long moneyInterval;         // 金币发放间隔（秒）
-    private double moneyMaxDaily;         // 每日金币上限（元）
-    
-    // 点券相关
-    private String pointRewardMode;     // 点券奖励模式：random 或 fixed
-    private double pointRandomMin;      // 点券随机奖励最小值
-    private double pointRandomMax;      // 点券随机奖励最大值
-    private double pointFixedAmount;    // 点券固定奖励值
-    private long pointInterval;         // 点券发放间隔（秒）
-    private double pointMaxDaily;         // 每日点券上限
-    
-    // 消息相关
-    private String enterMessage;        // 进入池消息
-    private String leaveMessage;        // 离开池消息
-    private String expRewardMessage;    // 经验奖励消息
-    private String moneyRewardMessage;  // 金币奖励消息
-    private String pointRewardMessage;  // 点券奖励消息
-    private String expLimitMessage;     // 经验上限消息
-    private String moneyLimitMessage;   // 金币上限消息
-    private String pointLimitMessage;   // 点券上限消息
-    
-    // 命令相关
-    private List<String> commands;      // 命令列表
-    private long commandInterval;       // 命令执行间隔（秒）
-    
-    // 权限相关
-    private String requiredPermission;  // 进入池所需权限
 
-    // 传送相关
-    private Location teleportEntryPoint; // redirect 拦截模式下的传送落点（null 表示未配置）
-    
-    // 构造方法
+    /** 可按池覆盖的提示文字：池内键名 → messages.yml 中的默认文字键。 */
+    public static final Map<String, String> MESSAGE_KEYS;
+    static {
+        Map<String, String> keys = new LinkedHashMap<>();
+        keys.put("enter", "pond.enter");
+        keys.put("leave", "pond.leave");
+        keys.put("exp-reward", "reward.exp");
+        keys.put("money-reward", "reward.money");
+        keys.put("points-reward", "reward.points");
+        keys.put("exp-limit", "limit.pool-exp");
+        keys.put("money-limit", "limit.pool-money");
+        keys.put("points-limit", "limit.pool-points");
+        MESSAGE_KEYS = Collections.unmodifiableMap(keys);
+    }
+
+    private static volatile Function<String, String> defaultMessageProvider = key -> "";
+
+    /** 由 LanguageManager 设置：按 messages.yml 键取默认文字。 */
+    public static void setDefaultMessageProvider(Function<String, String> provider) {
+        defaultMessageProvider = provider == null ? key -> "" : provider;
+    }
+
+    private String id;
+    private String name;
+    private World world;
+    private String worldName;
+    private Location minPoint;
+    private Location maxPoint;
+    private volatile boolean enabled;
+    private double xpRate;
+    private double moneyRate;
+    private double pointRate;
+
+    private boolean expEnabled;
+    private boolean moneyEnabled;
+    private boolean pointEnabled;
+    private final ItemRewardSettings itemRewardSettings;
+
+    private Map<String, Double> customRewards;
+
+    private String expDistributionMode;
+    private long expInterval;
+    private String expRewardMode;
+    private long expRandomMin;
+    private long expRandomMax;
+    private long expFixedAmount;
+    private long expMaxDaily;
+    private boolean expApplyMending;
+
+    private String moneyRewardMode;
+    private double moneyRandomMin;
+    private double moneyRandomMax;
+    private double moneyFixedAmount;
+    private long moneyInterval;
+    private double moneyMaxDaily;
+
+    private String pointRewardMode;
+    private double pointRandomMin;
+    private double pointRandomMax;
+    private double pointFixedAmount;
+    private long pointInterval;
+    private double pointMaxDaily;
+
+    /** 按池覆盖的文字，未设置时使用 messages.yml 中的默认文字。 */
+    private final Map<String, String> messageOverrides = new ConcurrentHashMap<>();
+
+    private List<String> commands;
+    private long commandInterval;
+    private boolean commandsEnabled = true;
+
+    private String requiredPermission;
+    private Location teleportEntryPoint;
+
+    private int cachedMinBlockX;
+    private int cachedMinBlockY;
+    private int cachedMinBlockZ;
+    private int cachedMaxBlockX;
+    private int cachedMaxBlockY;
+    private int cachedMaxBlockZ;
+
     public Pond(String id, String name, World world, Location minPoint, Location maxPoint) {
         this.id = id;
         this.name = name;
         this.world = world;
-        this.worldName = (world != null) ? world.getName() : null;
+        this.worldName = world != null ? world.getName() : null;
         this.minPoint = minPoint;
         this.maxPoint = maxPoint;
         this.enabled = true;
@@ -88,14 +110,12 @@ public class Pond {
         this.moneyRate = 1.0;
         this.pointRate = 1.0;
         this.customRewards = new ConcurrentHashMap<>();
-        
-        // 奖励开关默认值
+
         this.expEnabled = true;
         this.moneyEnabled = true;
-        this.pointEnabled = false;  // 点券默认关闭
+        this.pointEnabled = false;
         this.itemRewardSettings = new ItemRewardSettings();
-        
-        // 经验默认值
+
         this.expDistributionMode = "interval";
         this.expInterval = 5;
         this.expRewardMode = "random";
@@ -104,60 +124,31 @@ public class Pond {
         this.expFixedAmount = 10;
         this.expMaxDaily = 0;
         this.expApplyMending = true;
-        
-        // 金币默认值
+
         this.moneyRewardMode = "random";
-        this.moneyRandomMin = 5.0; // 5元
-        this.moneyRandomMax = 15.0; // 15元
-        this.moneyFixedAmount = 10.0; // 10元
+        this.moneyRandomMin = 5.0;
+        this.moneyRandomMax = 15.0;
+        this.moneyFixedAmount = 10.0;
         this.moneyInterval = 30;
-        this.moneyMaxDaily = 0.0; // 默认无上限，与加载 ponds.yml 时的缺省值保持一致
-        
-        // 点券默认值（默认关闭）
+        this.moneyMaxDaily = 0.0;
+
         this.pointRewardMode = "random";
-        this.pointRandomMin = 1.0; // 1点券
-        this.pointRandomMax = 5.0; // 5点券
-        this.pointFixedAmount = 3.0; // 3点券
-        this.pointInterval = 60; // 与加载缺省值一致；点券默认由 pointEnabled=false 关闭
-        this.pointMaxDaily = 0; // 默认无上限，与加载缺省值一致
-        
-        // 消息默认值
-        this.enterMessage = "&#87CEEB(✧ω✧) 欢迎来到 &#B0E0E6" + name + " &#87CEEB挂机池~(～￣▽￣)～";
-        this.leaveMessage = "&#87CEEB(｡･ω･｡)ﾉ 感谢使用 &#B0E0E6" + name + " &#87CEEB挂机池，期待下次光临~";
-        this.expRewardMessage = "&#87CEEB(✧ω✧) 你的挂机池正在奖励你 &#B0E0E6{xp_amount} &#87CEEB点经验~(～￣▽￣)～";
-        this.moneyRewardMessage = "&#87CEEB(๑•̀ㅂ•́)و✧ 你的挂机池正在奖励你 &#B0E0E6{money_amount} &#87CEEB金币~(～￣▽￣)～";
-        this.pointRewardMessage = "&#87CEEB(๑•̀ㅂ•́)و✧ 你的挂机池正在奖励你 &#B0E0E6{point_amount} &#87CEEB点券~(～￣▽￣)～";
-        this.expLimitMessage = "&#87CEEB(｡･ω･｡) 你今天在 &#B0E0E6" + name + " &#87CEEB挂机池的经验已达挂机池上限~";
-        this.moneyLimitMessage = "&#87CEEB(｡･ω･｡) 你今天在 &#B0E0E6" + name + " &#87CEEB挂机池的金币已达挂机池上限~";
-        this.pointLimitMessage = "&#87CEEB(｡･ω･｡) 你今天在 &#B0E0E6" + name + " &#87CEEB挂机池的点券已达挂机池上限~";
-        
-        // 命令默认值
-        this.commands = new java.util.concurrent.CopyOnWriteArrayList<>();
+        this.pointRandomMin = 1.0;
+        this.pointRandomMax = 5.0;
+        this.pointFixedAmount = 3.0;
+        this.pointInterval = 60;
+        this.pointMaxDaily = 0;
+
+        this.commands = new CopyOnWriteArrayList<>();
         this.commandInterval = 120;
-        
-        // 权限默认值
         this.requiredPermission = null;
-        
-        // 初始化缓存的min和max点
+
         updateCachedPoints();
     }
-    
-    // 缓存的方块坐标，避免每次isInPond调用都重新计算
-    private int cachedMinBlockX;
-    private int cachedMinBlockY;
-    private int cachedMinBlockZ;
-    private int cachedMaxBlockX;
-    private int cachedMaxBlockY;
-    private int cachedMaxBlockZ;
-    private String worldName; // 存储世界名称，即使世界不存在
-    
-    // 初始化缓存
+
     private void updateCachedPoints() {
-        if (minPoint == null || maxPoint == null) {
-            return;
-        }
-        
-        // 两个端点都表示被选中的方块，因此最大端点也必须包含在区域内。
+        if (minPoint == null || maxPoint == null) return;
+        // 两个端点都表示被选中的方块，最大端点也包含在区域内
         this.cachedMinBlockX = Math.min(minPoint.getBlockX(), maxPoint.getBlockX());
         this.cachedMinBlockY = Math.min(minPoint.getBlockY(), maxPoint.getBlockY());
         this.cachedMinBlockZ = Math.min(minPoint.getBlockZ(), maxPoint.getBlockZ());
@@ -165,479 +156,326 @@ public class Pond {
         this.cachedMaxBlockY = Math.max(minPoint.getBlockY(), maxPoint.getBlockY());
         this.cachedMaxBlockZ = Math.max(minPoint.getBlockZ(), maxPoint.getBlockZ());
     }
-    
-    // 检查位置是否在池内
+
+    /** 坐标所在方块是否在池内。 */
     public boolean isInPond(Location location) {
-        // 快速检查：位置和世界是否有效
-        if (location == null || location.getWorld() == null) {
-            return false;
-        }
-        
-        // 快速检查：池塘世界是否可用
-        if (this.world == null || this.worldName == null) {
-            return false;
-        }
-        
-        // 快速检查：世界名称是否匹配
-        if (!location.getWorld().getName().equals(this.worldName)) {
-            return false;
-        }
-        
-        // 使用方块坐标进行检测
-        int x = location.getBlockX();
-        int y = location.getBlockY();
-        int z = location.getBlockZ();
-        
-        // 直接使用缓存的坐标进行比较，避免重复计算
-        return x >= cachedMinBlockX && x <= cachedMaxBlockX &&
-               y >= cachedMinBlockY && y <= cachedMaxBlockY &&
-               z >= cachedMinBlockZ && z <= cachedMaxBlockZ;
+        if (location == null || location.getWorld() == null) return false;
+        if (this.world == null || this.worldName == null) return false;
+        if (!location.getWorld().getName().equals(this.worldName)) return false;
+        return contains(location.getBlockX(), location.getBlockY(), location.getBlockZ());
     }
-    
-    // 更新池塘的世界引用
+
+    public boolean contains(int x, int y, int z) {
+        return x >= cachedMinBlockX && x <= cachedMaxBlockX
+                && y >= cachedMinBlockY && y <= cachedMaxBlockY
+                && z >= cachedMinBlockZ && z <= cachedMaxBlockZ;
+    }
+
+    /**
+     * 坐下/骑乘时的判定：玩家脚底或其上方 tolerance 格内任意一点在池内即可。
+     * 坐下后人物位置会比站立时低，单看脚底一个点会被误判为离开。
+     */
+    public boolean isInPondSeated(Location feet, double tolerance) {
+        if (isInPond(feet)) return true;
+        if (feet == null || tolerance <= 0) return false;
+        Location raised = feet.clone().add(0, tolerance, 0);
+        return isInPond(raised) || isInPond(feet.clone().add(0, tolerance / 2.0, 0));
+    }
+
     public void updateWorld(World world) {
         this.world = world;
+        if (world != null) {
+            this.worldName = world.getName();
+            if (minPoint != null) minPoint.setWorld(world);
+            if (maxPoint != null) maxPoint.setWorld(world);
+            if (teleportEntryPoint != null) teleportEntryPoint.setWorld(world);
+        }
     }
-    
-    // Getter 和 Setter 方法
-    public String getId() {
-        return id;
-    }
-    
-    public void setId(String id) {
-        this.id = id;
-    }
-    
-    public String getName() {
-        return name;
-    }
-    
-    public void setName(String name) {
-        this.name = name;
-    }
-    
-    public World getWorld() {
-        return world;
-    }
-    
+
+    // ==================== 基础属性 ====================
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public World getWorld() { return world; }
+
     public void setWorld(World world) {
         this.world = world;
-        this.worldName = (world != null) ? world.getName() : null;
+        this.worldName = world != null ? world.getName() : null;
     }
-    
-    public String getWorldName() {
-        return worldName;
-    }
-    
-    public Location getMinPoint() {
-        return minPoint;
-    }
-    
+
+    public String getWorldName() { return worldName; }
+
+    /** 世界尚未加载时仅记录世界名，等 WorldLoadEvent 再绑定。 */
+    public void setWorldName(String worldName) { this.worldName = worldName; }
+
+    public Location getMinPoint() { return minPoint; }
+
     public void setMinPoint(Location minPoint) {
         this.minPoint = minPoint;
-        // 更新缓存的min和max点
         updateCachedPoints();
     }
-    
-    public Location getMaxPoint() {
-        return maxPoint;
-    }
-    
+
+    public Location getMaxPoint() { return maxPoint; }
+
     public void setMaxPoint(Location maxPoint) {
         this.maxPoint = maxPoint;
-        // 更新缓存的min和max点
         updateCachedPoints();
     }
-    
-    public boolean isEnabled() {
-        return enabled;
+
+    /** 同时设置两个角，避免中间状态。 */
+    public synchronized void setRegion(Location first, Location second) {
+        this.minPoint = new Location(first.getWorld(),
+                Math.min(first.getBlockX(), second.getBlockX()),
+                Math.min(first.getBlockY(), second.getBlockY()),
+                Math.min(first.getBlockZ(), second.getBlockZ()));
+        this.maxPoint = new Location(first.getWorld(),
+                Math.max(first.getBlockX(), second.getBlockX()),
+                Math.max(first.getBlockY(), second.getBlockY()),
+                Math.max(first.getBlockZ(), second.getBlockZ()));
+        updateCachedPoints();
     }
-    
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
-    }
-    
-    public double getXpRate() {
-        return xpRate;
-    }
-    
-    public void setXpRate(double xpRate) {
-        this.xpRate = xpRate;
-    }
-    
-    public double getMoneyRate() {
-        return moneyRate;
-    }
-    
-    public void setMoneyRate(double moneyRate) {
-        this.moneyRate = moneyRate;
-    }
-    
-    public Map<String, Double> getCustomRewards() {
-        return customRewards;
-    }
-    
-    public void setCustomRewards(Map<String, Double> customRewards) {
-        this.customRewards = customRewards;
-    }
-    
-    public void addCustomReward(String type, double amount) {
-        this.customRewards.put(type, amount);
-    }
-    
-    public void removeCustomReward(String type) {
-        this.customRewards.remove(type);
-    }
-    
-    public String getExpDistributionMode() {
-        return expDistributionMode;
-    }
-    
+
+    public boolean isEnabled() { return enabled; }
+    public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+    public double getXpRate() { return xpRate; }
+    public void setXpRate(double xpRate) { this.xpRate = xpRate; }
+    public double getMoneyRate() { return moneyRate; }
+    public void setMoneyRate(double moneyRate) { this.moneyRate = moneyRate; }
+    public double getPointRate() { return pointRate; }
+    public void setPointRate(double pointRate) { this.pointRate = pointRate; }
+
+    public Map<String, Double> getCustomRewards() { return customRewards; }
+    public void setCustomRewards(Map<String, Double> customRewards) { this.customRewards = customRewards; }
+    public void addCustomReward(String type, double amount) { this.customRewards.put(type, amount); }
+    public void removeCustomReward(String type) { this.customRewards.remove(type); }
+
+    // ==================== 经验 ====================
+
+    /** @deprecated 1.1.0 起改为直接把经验间隔设为 1 秒，等同于 continuous。 */
+    @Deprecated
+    public String getExpDistributionMode() { return expDistributionMode; }
+
+    /** @deprecated 见 {@link #getExpDistributionMode()}。 */
+    @Deprecated
     public void setExpDistributionMode(String expDistributionMode) {
         this.expDistributionMode = expDistributionMode;
-    }
-    
-    public long getExpInterval() {
-        return expInterval;
-    }
-    
-    public void setExpInterval(long expInterval) {
-        this.expInterval = expInterval;
-    }
-    
-    public String getExpRewardMode() {
-        return expRewardMode;
-    }
-    
-    public void setExpRewardMode(String expRewardMode) {
-        this.expRewardMode = expRewardMode;
-    }
-    
-    public long getExpRandomMin() {
-        return expRandomMin;
-    }
-    
-    public void setExpRandomMin(long expRandomMin) {
-        this.expRandomMin = expRandomMin;
-    }
-    
-    public long getExpRandomMax() {
-        return expRandomMax;
-    }
-    
-    public void setExpRandomMax(long expRandomMax) {
-        this.expRandomMax = expRandomMax;
-    }
-    
-    public long getExpFixedAmount() {
-        return expFixedAmount;
-    }
-    
-    public void setExpFixedAmount(long expFixedAmount) {
-        this.expFixedAmount = expFixedAmount;
-    }
-    
-    public long getExpMaxDaily() {
-        return expMaxDaily;
-    }
-    
-    public void setExpMaxDaily(long expMaxDaily) {
-        this.expMaxDaily = expMaxDaily;
-    }
-    
-    public boolean isExpApplyMending() {
-        return expApplyMending;
-    }
-    
-    public void setExpApplyMending(boolean expApplyMending) {
-        this.expApplyMending = expApplyMending;
-    }
-    
-    public String getMoneyRewardMode() {
-        return moneyRewardMode;
-    }
-    
-    public void setMoneyRewardMode(String moneyRewardMode) {
-        this.moneyRewardMode = moneyRewardMode;
-    }
-    
-    public double getMoneyRandomMin() {
-        return moneyRandomMin;
-    }
-    
-    public void setMoneyRandomMin(double moneyRandomMin) {
-        this.moneyRandomMin = moneyRandomMin;
-    }
-    
-    public double getMoneyRandomMax() {
-        return moneyRandomMax;
-    }
-    
-    public void setMoneyRandomMax(double moneyRandomMax) {
-        this.moneyRandomMax = moneyRandomMax;
-    }
-    
-    public double getMoneyFixedAmount() {
-        return moneyFixedAmount;
-    }
-    
-    public void setMoneyFixedAmount(double moneyFixedAmount) {
-        this.moneyFixedAmount = moneyFixedAmount;
-    }
-    
-    public long getMoneyInterval() {
-        return moneyInterval;
-    }
-    
-    public void setMoneyInterval(long moneyInterval) {
-        this.moneyInterval = moneyInterval;
-    }
-    
-    public double getMoneyMaxDaily() {
-        return moneyMaxDaily;
-    }
-    
-    public void setMoneyMaxDaily(double moneyMaxDaily) {
-        this.moneyMaxDaily = moneyMaxDaily;
-    }
-    
-    public double getPointRate() {
-        return pointRate;
-    }
-    
-    public void setPointRate(double pointRate) {
-        this.pointRate = pointRate;
-    }
-    
-    public String getPointRewardMode() {
-        return pointRewardMode;
-    }
-    
-    public void setPointRewardMode(String pointRewardMode) {
-        this.pointRewardMode = pointRewardMode;
-    }
-    
-    public double getPointRandomMin() {
-        return pointRandomMin;
-    }
-    
-    public void setPointRandomMin(double pointRandomMin) {
-        this.pointRandomMin = pointRandomMin;
-    }
-    
-    public double getPointRandomMax() {
-        return pointRandomMax;
-    }
-    
-    public void setPointRandomMax(double pointRandomMax) {
-        this.pointRandomMax = pointRandomMax;
-    }
-    
-    public double getPointFixedAmount() {
-        return pointFixedAmount;
-    }
-    
-    public void setPointFixedAmount(double pointFixedAmount) {
-        this.pointFixedAmount = pointFixedAmount;
-    }
-    
-    public long getPointInterval() {
-        return pointInterval;
-    }
-    
-    public void setPointInterval(long pointInterval) {
-        this.pointInterval = pointInterval;
-    }
-    
-    public double getPointMaxDaily() {
-        return pointMaxDaily;
-    }
-    
-    public void setPointMaxDaily(double pointMaxDaily) {
-        this.pointMaxDaily = pointMaxDaily;
-    }
-    
-    public String getPointRewardMessage() {
-        return pointRewardMessage;
-    }
-    
-    public void setPointRewardMessage(String pointRewardMessage) {
-        this.pointRewardMessage = pointRewardMessage;
-    }
-    
-    public String getPointLimitMessage() {
-        return pointLimitMessage;
-    }
-    
-    public void setPointLimitMessage(String pointLimitMessage) {
-        this.pointLimitMessage = pointLimitMessage;
-    }
-    
-    // 奖励开关的getter和setter
-    public boolean isExpEnabled() {
-        return expEnabled;
-    }
-    
-    public void setExpEnabled(boolean expEnabled) {
-        this.expEnabled = expEnabled;
-    }
-    
-    public boolean isMoneyEnabled() {
-        return moneyEnabled;
-    }
-    
-    public void setMoneyEnabled(boolean moneyEnabled) {
-        this.moneyEnabled = moneyEnabled;
-    }
-    
-    public boolean isPointEnabled() {
-        return pointEnabled;
-    }
-    
-    public void setPointEnabled(boolean pointEnabled) {
-        this.pointEnabled = pointEnabled;
+        if ("continuous".equalsIgnoreCase(expDistributionMode)) {
+            this.expInterval = 1;
+        }
     }
 
-    public ItemRewardSettings getItemRewardSettings() {
-        return itemRewardSettings;
+    public long getExpInterval() { return expInterval; }
+    public void setExpInterval(long expInterval) { this.expInterval = expInterval; }
+    public String getExpRewardMode() { return expRewardMode; }
+    public void setExpRewardMode(String expRewardMode) { this.expRewardMode = expRewardMode; }
+    public long getExpRandomMin() { return expRandomMin; }
+    public void setExpRandomMin(long expRandomMin) { this.expRandomMin = expRandomMin; }
+    public long getExpRandomMax() { return expRandomMax; }
+    public void setExpRandomMax(long expRandomMax) { this.expRandomMax = expRandomMax; }
+    public long getExpFixedAmount() { return expFixedAmount; }
+    public void setExpFixedAmount(long expFixedAmount) { this.expFixedAmount = expFixedAmount; }
+    public long getExpMaxDaily() { return expMaxDaily; }
+    public void setExpMaxDaily(long expMaxDaily) { this.expMaxDaily = expMaxDaily; }
+    public boolean isExpApplyMending() { return expApplyMending; }
+    public void setExpApplyMending(boolean expApplyMending) { this.expApplyMending = expApplyMending; }
+
+    public NumberRange getExpRange() {
+        return "fixed".equalsIgnoreCase(expRewardMode)
+                ? NumberRange.fixed(expFixedAmount)
+                : new NumberRange(expRandomMin, expRandomMax);
     }
-    
-    public List<String> getCommands() {
-        return commands;
+
+    public void setExpRange(NumberRange range) {
+        if (range.isFixed()) {
+            expRewardMode = "fixed";
+            expFixedAmount = (long) range.min();
+        } else {
+            expRewardMode = "random";
+            expRandomMin = (long) range.min();
+            expRandomMax = (long) range.max();
+        }
     }
-    
+
+    // ==================== 金币 ====================
+
+    public String getMoneyRewardMode() { return moneyRewardMode; }
+    public void setMoneyRewardMode(String moneyRewardMode) { this.moneyRewardMode = moneyRewardMode; }
+    public double getMoneyRandomMin() { return moneyRandomMin; }
+    public void setMoneyRandomMin(double moneyRandomMin) { this.moneyRandomMin = moneyRandomMin; }
+    public double getMoneyRandomMax() { return moneyRandomMax; }
+    public void setMoneyRandomMax(double moneyRandomMax) { this.moneyRandomMax = moneyRandomMax; }
+    public double getMoneyFixedAmount() { return moneyFixedAmount; }
+    public void setMoneyFixedAmount(double moneyFixedAmount) { this.moneyFixedAmount = moneyFixedAmount; }
+    public long getMoneyInterval() { return moneyInterval; }
+    public void setMoneyInterval(long moneyInterval) { this.moneyInterval = moneyInterval; }
+    public double getMoneyMaxDaily() { return moneyMaxDaily; }
+    public void setMoneyMaxDaily(double moneyMaxDaily) { this.moneyMaxDaily = moneyMaxDaily; }
+
+    public NumberRange getMoneyRange() {
+        return "fixed".equalsIgnoreCase(moneyRewardMode)
+                ? NumberRange.fixed(moneyFixedAmount)
+                : new NumberRange(moneyRandomMin, moneyRandomMax);
+    }
+
+    public void setMoneyRange(NumberRange range) {
+        if (range.isFixed()) {
+            moneyRewardMode = "fixed";
+            moneyFixedAmount = range.min();
+        } else {
+            moneyRewardMode = "random";
+            moneyRandomMin = range.min();
+            moneyRandomMax = range.max();
+        }
+    }
+
+    // ==================== 点券 ====================
+
+    public String getPointRewardMode() { return pointRewardMode; }
+    public void setPointRewardMode(String pointRewardMode) { this.pointRewardMode = pointRewardMode; }
+    public double getPointRandomMin() { return pointRandomMin; }
+    public void setPointRandomMin(double pointRandomMin) { this.pointRandomMin = pointRandomMin; }
+    public double getPointRandomMax() { return pointRandomMax; }
+    public void setPointRandomMax(double pointRandomMax) { this.pointRandomMax = pointRandomMax; }
+    public double getPointFixedAmount() { return pointFixedAmount; }
+    public void setPointFixedAmount(double pointFixedAmount) { this.pointFixedAmount = pointFixedAmount; }
+    public long getPointInterval() { return pointInterval; }
+    public void setPointInterval(long pointInterval) { this.pointInterval = pointInterval; }
+    public double getPointMaxDaily() { return pointMaxDaily; }
+    public void setPointMaxDaily(double pointMaxDaily) { this.pointMaxDaily = pointMaxDaily; }
+
+    public NumberRange getPointRange() {
+        return "fixed".equalsIgnoreCase(pointRewardMode)
+                ? NumberRange.fixed(pointFixedAmount)
+                : new NumberRange(pointRandomMin, pointRandomMax);
+    }
+
+    public void setPointRange(NumberRange range) {
+        if (range.isFixed()) {
+            pointRewardMode = "fixed";
+            pointFixedAmount = Math.floor(range.min());
+        } else {
+            pointRewardMode = "random";
+            pointRandomMin = Math.floor(range.min());
+            pointRandomMax = Math.floor(range.max());
+        }
+    }
+
+    // ==================== 开关 ====================
+
+    public boolean isExpEnabled() { return expEnabled; }
+    public void setExpEnabled(boolean expEnabled) { this.expEnabled = expEnabled; }
+    public boolean isMoneyEnabled() { return moneyEnabled; }
+    public void setMoneyEnabled(boolean moneyEnabled) { this.moneyEnabled = moneyEnabled; }
+    public boolean isPointEnabled() { return pointEnabled; }
+    public void setPointEnabled(boolean pointEnabled) { this.pointEnabled = pointEnabled; }
+    public ItemRewardSettings getItemRewardSettings() { return itemRewardSettings; }
+
+    // ==================== 命令 ====================
+
+    public List<String> getCommands() { return commands; }
+
     public void setCommands(List<String> commands) {
-        this.commands = commands;
+        this.commands = new CopyOnWriteArrayList<>(commands == null ? List.of() : commands);
     }
-    
-    public void addCommand(String command) {
-        this.commands.add(command);
-    }
-    
-    public void removeCommand(String command) {
-        this.commands.remove(command);
-    }
-    
-    public long getCommandInterval() {
-        return commandInterval;
-    }
-    
-    public void setCommandInterval(long commandInterval) {
-        this.commandInterval = commandInterval;
-    }
-    
-    public String getRequiredPermission() {
-        return requiredPermission;
-    }
+
+    public void addCommand(String command) { this.commands.add(command); }
+    public void removeCommand(String command) { this.commands.remove(command); }
+    public long getCommandInterval() { return commandInterval; }
+    /** 命令奖励开关；关闭时保留命令列表，只是暂停执行。 */
+    public boolean isCommandsEnabled() { return commandsEnabled; }
+    public void setCommandsEnabled(boolean commandsEnabled) { this.commandsEnabled = commandsEnabled; }
+    public void setCommandInterval(long commandInterval) { this.commandInterval = commandInterval; }
+
+    // ==================== 权限与传送 ====================
+
+    public String getRequiredPermission() { return requiredPermission; }
 
     public void setRequiredPermission(String requiredPermission) {
-        this.requiredPermission = requiredPermission;
+        this.requiredPermission = requiredPermission == null || requiredPermission.isBlank()
+                ? null : requiredPermission.trim();
     }
 
-    public Location getTeleportEntryPoint() {
-        return teleportEntryPoint;
+    public Location getTeleportEntryPoint() { return teleportEntryPoint; }
+    public void setTeleportEntryPoint(Location teleportEntryPoint) { this.teleportEntryPoint = teleportEntryPoint; }
+
+    // ==================== 提示文字 ====================
+
+    /** 按池覆盖的文字；未覆盖时返回 null。 */
+    public String getMessageOverride(String key) {
+        return messageOverrides.get(key);
     }
 
-    public void setTeleportEntryPoint(Location teleportEntryPoint) {
-        this.teleportEntryPoint = teleportEntryPoint;
-    }
-    
-    // 消息相关的getter和setter方法
-    public String getEnterMessage() {
-        return enterMessage;
-    }
-    
-    public void setEnterMessage(String enterMessage) {
-        this.enterMessage = enterMessage;
-    }
-    
-    public String getLeaveMessage() {
-        return leaveMessage;
-    }
-    
-    public void setLeaveMessage(String leaveMessage) {
-        this.leaveMessage = leaveMessage;
-    }
-    
-    public String getExpRewardMessage() {
-        return expRewardMessage;
-    }
-    
-    public void setExpRewardMessage(String expRewardMessage) {
-        this.expRewardMessage = expRewardMessage;
-    }
-    
-    public String getMoneyRewardMessage() {
-        return moneyRewardMessage;
-    }
-    
-    public void setMoneyRewardMessage(String moneyRewardMessage) {
-        this.moneyRewardMessage = moneyRewardMessage;
-    }
-    
-    public String getExpLimitMessage() {
-        return expLimitMessage;
-    }
-    
-    public void setExpLimitMessage(String expLimitMessage) {
-        this.expLimitMessage = expLimitMessage;
-    }
-    
-    public String getMoneyLimitMessage() {
-        return moneyLimitMessage;
-    }
-    
-    public void setMoneyLimitMessage(String moneyLimitMessage) {
-        this.moneyLimitMessage = moneyLimitMessage;
-    }
-    
-    // 获取池的大小
-    public int getSize() {
-        if (minPoint == null || maxPoint == null) {
-            return 0;
+    /** @param value null 或空字符串表示恢复为 messages.yml 中的默认文字 */
+    public void setMessageOverride(String key, String value) {
+        if (!MESSAGE_KEYS.containsKey(key)) {
+            throw new IllegalArgumentException("未知的消息键: " + key);
         }
+        if (value == null || value.isEmpty()) {
+            messageOverrides.remove(key);
+        } else {
+            messageOverrides.put(key, value);
+        }
+    }
 
+    public Map<String, String> getMessageOverrides() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(messageOverrides));
+    }
+
+    /** 实际生效的文字：池覆盖优先，否则使用 messages.yml。 */
+    public String getEffectiveMessage(String key) {
+        String override = messageOverrides.get(key);
+        if (override != null) return override;
+        String globalKey = MESSAGE_KEYS.get(key);
+        return globalKey == null ? "" : defaultMessageProvider.apply(globalKey);
+    }
+
+    public String getEnterMessage() { return getEffectiveMessage("enter"); }
+    public void setEnterMessage(String enterMessage) { setMessageOverride("enter", enterMessage); }
+    public String getLeaveMessage() { return getEffectiveMessage("leave"); }
+    public void setLeaveMessage(String leaveMessage) { setMessageOverride("leave", leaveMessage); }
+    public String getExpRewardMessage() { return getEffectiveMessage("exp-reward"); }
+    public void setExpRewardMessage(String message) { setMessageOverride("exp-reward", message); }
+    public String getMoneyRewardMessage() { return getEffectiveMessage("money-reward"); }
+    public void setMoneyRewardMessage(String message) { setMessageOverride("money-reward", message); }
+    public String getPointRewardMessage() { return getEffectiveMessage("points-reward"); }
+    public void setPointRewardMessage(String message) { setMessageOverride("points-reward", message); }
+    public String getExpLimitMessage() { return getEffectiveMessage("exp-limit"); }
+    public void setExpLimitMessage(String message) { setMessageOverride("exp-limit", message); }
+    public String getMoneyLimitMessage() { return getEffectiveMessage("money-limit"); }
+    public void setMoneyLimitMessage(String message) { setMessageOverride("money-limit", message); }
+    public String getPointLimitMessage() { return getEffectiveMessage("points-limit"); }
+    public void setPointLimitMessage(String message) { setMessageOverride("points-limit", message); }
+
+    // ==================== 区域信息 ====================
+
+    public int getSize() {
+        if (minPoint == null || maxPoint == null) return 0;
         long width = (long) cachedMaxBlockX - cachedMinBlockX + 1;
         long height = (long) cachedMaxBlockY - cachedMinBlockY + 1;
         long depth = (long) cachedMaxBlockZ - cachedMinBlockZ + 1;
         long size = width * height * depth;
         return size > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) size;
     }
-    
-    // 获取最小X坐标
-    public int getMinX() {
-        return minPoint != null ? cachedMinBlockX : 0;
-    }
 
-    public int getMaxX() {
-        return maxPoint != null ? cachedMaxBlockX : 0;
-    }
+    public int getMinX() { return minPoint != null ? cachedMinBlockX : 0; }
+    public int getMaxX() { return maxPoint != null ? cachedMaxBlockX : 0; }
+    public int getMinY() { return minPoint != null ? cachedMinBlockY : 0; }
+    public int getMaxY() { return maxPoint != null ? cachedMaxBlockY : 0; }
+    public int getMinZ() { return minPoint != null ? cachedMinBlockZ : 0; }
+    public int getMaxZ() { return maxPoint != null ? cachedMaxBlockZ : 0; }
 
-    public int getMinY() {
-        return minPoint != null ? cachedMinBlockY : 0;
-    }
-
-    public int getMaxY() {
-        return maxPoint != null ? cachedMaxBlockY : 0;
-    }
-
-    public int getMinZ() {
-        return minPoint != null ? cachedMinBlockZ : 0;
-    }
-
-    public int getMaxZ() {
-        return maxPoint != null ? cachedMaxBlockZ : 0;
-    }
-    
-    // 获取中心位置
+    /** 区域几何中心。 */
     public Location getCenterLocation() {
         if (world == null || minPoint == null || maxPoint == null) return null;
         double centerX = (cachedMinBlockX + cachedMaxBlockX + 1) / 2.0;
-        double centerY = (cachedMinBlockY + cachedMaxBlockY + 1) / 2.0;
         double centerZ = (cachedMinBlockZ + cachedMaxBlockZ + 1) / 2.0;
+        double centerY = (cachedMinBlockY + cachedMaxBlockY + 1) / 2.0;
         return new Location(world, centerX, centerY, centerZ);
     }
-    
+
     @Override
     public String toString() {
         return String.format("Pond{id='%s', name='%s', world='%s'}", id, name, worldName);

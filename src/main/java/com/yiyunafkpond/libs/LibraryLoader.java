@@ -71,6 +71,7 @@ public final class LibraryLoader {
 
     private static volatile URLClassLoader libraryClassLoader;
     private static volatile boolean hikariLoaded;
+    private static volatile String loadedStorageType;
 
     private final YiyunAFKpond plugin;
     private final Path libsFolder;
@@ -108,7 +109,7 @@ public final class LibraryLoader {
                     poolLibrariesLoaded = true;
                 } catch (IOException e) {
                     plugin.getLogger().warning(
-                            "Connection pool libraries are unavailable; MySQL will use a direct connection: "
+                            "连接池依赖不可用，MySQL 将使用单连接: "
                                     + e.getMessage()
                     );
                 }
@@ -121,7 +122,8 @@ public final class LibraryLoader {
             );
             verifyRequiredClasses(normalizedType, poolLibrariesLoaded);
             hikariLoaded = poolLibrariesLoaded;
-            plugin.getLogger().info("Database libraries loaded from " + libsFolder.toAbsolutePath());
+            loadedStorageType = normalizedType;
+            plugin.getLogger().info("数据库驱动已加载: " + libsFolder.toAbsolutePath());
             return true;
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
@@ -129,7 +131,7 @@ public final class LibraryLoader {
             }
             hikariLoaded = false;
             closeClassLoader();
-            plugin.getLogger().severe("Unable to download or load database libraries: " + e.getMessage());
+            plugin.getLogger().severe("数据库驱动下载或加载失败: " + e.getMessage());
             return false;
         }
     }
@@ -141,13 +143,13 @@ public final class LibraryLoader {
     private Path ensureLibrary(Library library) throws IOException, InterruptedException {
         Path target = libsFolder.resolve(library.fileName());
         if (Files.isRegularFile(target) && checksumMatches(target, library.sha256())) {
-            plugin.getLogger().info("Using cached library: " + library.fileName());
+            plugin.getLogger().info("使用已缓存的依赖: " + library.fileName());
             return target;
         }
 
         FileConfiguration config = plugin.getConfigManager().getConfig();
-        int connectTimeout = Math.max(1000, config.getInt("libraries.download.connect-timeout-ms", 10000));
-        int readTimeout = Math.max(1000, config.getInt("libraries.download.read-timeout-ms", 60000));
+        int connectTimeout = Math.max(1000, config.getInt("storage.library-download.connect-timeout-ms", 10000));
+        int readTimeout = Math.max(1000, config.getInt("storage.library-download.read-timeout-ms", 60000));
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(connectTimeout))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -157,7 +159,7 @@ public final class LibraryLoader {
         IOException lastFailure = null;
         for (String repository : repositories(config)) {
             String downloadUrl = normalizeRepository(repository) + library.mavenPath();
-            plugin.getLogger().info("Downloading " + library.name() + " from " + downloadUrl);
+            plugin.getLogger().info("正在下载 " + library.name() + ": " + downloadUrl);
             try {
                 HttpRequest request = HttpRequest.newBuilder(URI.create(downloadUrl))
                         .timeout(Duration.ofMillis(readTimeout))
@@ -172,23 +174,23 @@ public final class LibraryLoader {
                     Files.copy(body, temporary, StandardCopyOption.REPLACE_EXISTING);
                 }
                 if (!checksumMatches(temporary, library.sha256())) {
-                    throw new IOException("SHA-256 checksum mismatch");
+                    throw new IOException("SHA-256 校验失败");
                 }
                 moveIntoPlace(temporary, target);
-                plugin.getLogger().info("Downloaded library: " + library.fileName());
+                plugin.getLogger().info("下载完成: " + library.fileName());
                 return target;
             } catch (IllegalArgumentException | IOException e) {
                 lastFailure = new IOException(downloadUrl + " (" + e.getMessage() + ")", e);
                 Files.deleteIfExists(temporary);
-                plugin.getLogger().warning("Library mirror failed: " + lastFailure.getMessage());
+                plugin.getLogger().warning("镜像下载失败，尝试下一个: " + lastFailure.getMessage());
             }
         }
 
-        throw new IOException("All download mirrors failed for " + library.name(), lastFailure);
+        throw new IOException("所有镜像都无法下载 " + library.name(), lastFailure);
     }
 
     private List<String> repositories(FileConfiguration config) {
-        List<String> configured = config.getStringList("libraries.download.repositories");
+        List<String> configured = config.getStringList("storage.library-download.mirrors");
         if (configured.isEmpty()) {
             return DEFAULT_REPOSITORIES;
         }
@@ -239,6 +241,11 @@ public final class LibraryLoader {
         }
     }
 
+    /** 指定存储类型的数据库驱动是否已成功加载。 */
+    public static boolean isDriverLoaded(String storageType) {
+        return storageType != null && storageType.equalsIgnoreCase(loadedStorageType);
+    }
+
     public static boolean isHikariLoaded() {
         return hikariLoaded;
     }
@@ -256,6 +263,7 @@ public final class LibraryLoader {
         URLClassLoader loader = libraryClassLoader;
         libraryClassLoader = null;
         hikariLoaded = false;
+        loadedStorageType = null;
         if (loader != null) {
             try {
                 loader.close();

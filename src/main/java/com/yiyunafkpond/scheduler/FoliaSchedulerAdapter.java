@@ -84,6 +84,29 @@ public class FoliaSchedulerAdapter {
         return scheduler.runAtEntity(entity, wt -> task.run());
     }
 
+    /**
+     * 在实体所属线程上执行：Folia 下调度到实体所在区域；
+     * Paper 下如果已在主线程则立即执行，否则下一 tick 执行。
+     */
+    public void runForEntity(Entity entity, Runnable task) {
+        if (foliaLib.isFolia()) {
+            scheduler.runAtEntity(entity, wt -> task.run());
+        } else if (org.bukkit.Bukkit.isPrimaryThread()) {
+            task.run();
+        } else {
+            scheduler.runNextTick(wt -> task.run());
+        }
+    }
+
+    /** 在全局线程上执行（控制台命令等）：Paper 主线程 / Folia 全局区域线程。 */
+    public void runGlobal(Runnable task) {
+        if (!foliaLib.isFolia() && org.bukkit.Bukkit.isPrimaryThread()) {
+            task.run();
+        } else {
+            scheduler.runNextTick(wt -> task.run());
+        }
+    }
+
     public WrappedTask runAtEntityLater(Entity entity, Runnable task, long delayTicks) {
         return scheduler.runAtEntityLater(entity, task, delayTicks);
     }

@@ -5,6 +5,9 @@ import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import org.bukkit.entity.Player;
 
+import java.util.List;
+
+/** 供其他插件通过 {@link RewardManager#giveReward} 直接发放金币（不受间隔和上限限制）。 */
 public class MoneyReward implements RewardType {
     private final YiyunAFKpond plugin;
 
@@ -23,16 +26,15 @@ public class MoneyReward implements RewardType {
     @Override
     public void giveReward(Player player, double amount, Pond pond) {
         if (amount <= 0) return;
-        PlayerData playerData = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
-        if (playerData == null) return;
-
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        if (data == null) return;
         if (!plugin.getHookManager().depositMoney(player, amount)) return;
-
-        plugin.sendPlayerMessage(player, pond.getMoneyRewardMessage().replace("{money_amount}", String.format("%.2f", amount)));
-        playerData.addMoneyGained(amount);
-        playerData.addTodayMoney(pond.getId(), amount);
-        playerData.setLastRewardTime(System.currentTimeMillis());
-        plugin.getDataManager().queuePlayerDataSave(playerData);
+        data.addMoneyGained(amount);
+        data.addTodayMoney(pond.getId(), amount);
+        data.setLastRewardTime(System.currentTimeMillis());
+        plugin.getDataManager().markDirty(data);
         plugin.getUiManager().markDirty(player);
+        plugin.getUiManager().notifyRewards(player,
+                List.of(plugin.getRewardManager().renderPart(pond, "money-reward", RewardManager.formatMoney(amount))));
     }
 }

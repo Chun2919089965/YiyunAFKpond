@@ -16,76 +16,70 @@ public class HookManager {
     private boolean placeholderAPIEnabled;
     private Economy economy;
     private PlayerPointsAPI playerPointsAPI;
+    private YiyunAFKpondExpansion expansion;
 
     public HookManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
-        this.placeholderAPIEnabled = false;
-        this.economy = null;
-        this.playerPointsAPI = null;
-        init();
+        hook(false);
     }
 
+    /** 兼容旧调用。 */
     public void init() {
-        setupVault();
-        setupPlayerPoints();
-        setupPlaceholderAPI();
+        hook(true);
     }
 
+    /** 所有插件启用完成后再挂钩一次，并输出结果。 */
     public void rehookPlugins() {
-        plugin.getLogger().info("正在重新尝试挂钩外部插件...");
-        init();
+        hook(true);
     }
 
-    private void setupVault() {
-        if (Bukkit.getPluginManager().getPlugin("Vault") == null) {
-            plugin.getLogger().info("Vault 未安装，金币奖励功能不可用");
-            return;
+    private void hook(boolean report) {
+        boolean vault = setupVault();
+        boolean points = setupPlayerPoints();
+        boolean papi = setupPlaceholderAPI();
+        if (report) {
+            plugin.getLogger().info("外部插件: Vault 经济 " + (vault ? "✔" : "✘（金币奖励不可用）")
+                    + " | PlayerPoints " + (points ? "✔" : "✘（点券奖励不可用）")
+                    + " | PlaceholderAPI " + (papi ? "✔" : "✘"));
         }
+    }
 
+    private boolean setupVault() {
+        if (Bukkit.getPluginManager().getPlugin("Vault") == null) return false;
         RegisteredServiceProvider<Economy> rsp = plugin.getServer().getServicesManager().getRegistration(Economy.class);
-        if (rsp == null) {
-            plugin.getLogger().info("Vault 已安装，但未找到经济系统");
-            return;
-        }
-
-        this.economy = rsp.getProvider();
-        if (this.economy != null) {
-            plugin.getLogger().info("已挂钩 Vault 经济系统");
-        } else {
-            plugin.getLogger().info("Vault 经济系统获取失败");
-        }
+        this.economy = rsp == null ? null : rsp.getProvider();
+        return economy != null;
     }
 
-    private void setupPlayerPoints() {
+    private boolean setupPlayerPoints() {
         org.bukkit.plugin.Plugin ppPlugin = Bukkit.getPluginManager().getPlugin("PlayerPoints");
-        if (ppPlugin == null || !ppPlugin.isEnabled()) {
-            plugin.getLogger().info("PlayerPoints 未安装，点券奖励功能不可用");
-            return;
-        }
-
+        if (ppPlugin == null || !ppPlugin.isEnabled()) return false;
         try {
             this.playerPointsAPI = ((PlayerPoints) ppPlugin).getAPI();
-            if (this.playerPointsAPI != null) {
-                plugin.getLogger().info("已挂钩 PlayerPoints 点券系统");
-            }
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             plugin.getLogger().warning("挂钩 PlayerPoints 失败: " + e.getMessage());
         }
+        return playerPointsAPI != null;
     }
 
-    private void setupPlaceholderAPI() {
-        if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") == null) {
+    private boolean setupPlaceholderAPI() {
+        org.bukkit.plugin.Plugin papi = Bukkit.getPluginManager().getPlugin("PlaceholderAPI");
+        if (papi == null || !papi.isEnabled()) {
             this.placeholderAPIEnabled = false;
-            return;
+            return false;
         }
-
-        try {
-            new YiyunAFKpondExpansion(plugin).registerExpansion();
+        if (expansion != null && expansion.isRegistered()) {
             this.placeholderAPIEnabled = true;
-            plugin.getLogger().info("已挂钩 PlaceholderAPI");
-        } catch (Exception e) {
-            plugin.getLogger().warning("注册 PlaceholderAPI 扩展失败: " + e.getMessage());
+            return true;
         }
+        try {
+            expansion = new YiyunAFKpondExpansion(plugin);
+            this.placeholderAPIEnabled = expansion.register();
+        } catch (Exception | LinkageError e) {
+            plugin.getLogger().warning("注册 PlaceholderAPI 扩展失败: " + e.getMessage());
+            this.placeholderAPIEnabled = false;
+        }
+        return placeholderAPIEnabled;
     }
 
     public boolean depositMoney(Player player, double amount) {

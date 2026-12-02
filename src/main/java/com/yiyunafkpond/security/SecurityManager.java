@@ -1,21 +1,30 @@
 package com.yiyunafkpond.security;
 
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.config.Settings;
+import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
 import java.net.InetSocketAddress;
-import java.util.*;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * 进入权限、传送拦截和同 IP 限制。
+ */
 public class SecurityManager {
     /** 传送拦截模式。 */
     public enum InterceptMode {
-        /** 拦截所有从池外传送到池内的传送（原 enabled: true 行为）。 */
+        /** 拦截所有从池外传送到池内的传送。 */
         ALL,
-        /** 只拦截没有该池进入权限的传送；权限判定由 PlayerListener 在传送事件中完成。 */
+        /** 只拦截没有该池进入权限的传送（由进入权限检查完成）。 */
         RESTRICTED,
         /** 不取消传送，改为落到该池的传送入口点（未配置入口点的池回退为取消）。 */
         REDIRECT,
@@ -23,209 +32,143 @@ public class SecurityManager {
         OFF
     }
 
-    /** 放行这些原因触发的传送（末影珍珠、紫颂果等物理型传送），默认值见 config.yml。 */
-    static final List<String> DEFAULT_IGNORED_CAUSES =
-            List.of("ENDER_PEARL", "CHORUS_FRUIT", "SPECTATE", "EXIT_BED");
-
     private final YiyunAFKpond plugin;
-
-    private InterceptMode teleportInterceptMode;
-    private Set<PlayerTeleportEvent.TeleportCause> ignoredTeleportCauses;
-    private String teleportBypassPermission;
-    private boolean enterPermissionCheckEnabled;
-
-    private boolean ipLimitEnabled;
-    private String ipLimitMode;
-    private int maxPerIp;
-    private String ipLimitBypassPermission;
-    private String ipLimitMessage;
-
     private final Map<String, Map<String, Set<UUID>>> ipPoolIndex = new ConcurrentHashMap<>();
     private final Map<UUID, String> playerIpCache = new ConcurrentHashMap<>();
     private final Object ipIndexLock = new Object();
 
     public SecurityManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
-        loadConfig();
+    }
+
+    private Settings settings() {
+        return plugin.getConfigManager().getSettings();
     }
 
     public void loadConfig() {
-        String modeRaw = plugin.getConfig().getString("security.teleport-intercept.mode", null);
-        teleportInterceptMode = resolveInterceptMode(modeRaw,
-                plugin.getConfig().getBoolean("security.teleport-intercept.enabled", true));
-        if (modeRaw != null && !modeRaw.isBlank()
-                && !modeRaw.trim().equalsIgnoreCase(teleportInterceptMode.name())) {
-            plugin.getLogger().warning("无效的 security.teleport-intercept.mode: " + modeRaw
-                    + "，已回退为 " + teleportInterceptMode.name());
-        }
-        teleportBypassPermission = plugin.getConfig().getString("security.teleport-intercept.bypass-permission", "yiyunafkpond.bypass.teleport");
-        enterPermissionCheckEnabled = plugin.getConfig().getBoolean("security.enter-permission-check.enabled", false);
-
-        List<String> causeNames = plugin.getConfig().getStringList("security.teleport-intercept.ignored-causes");
-        if (causeNames.isEmpty()) causeNames = DEFAULT_IGNORED_CAUSES;
-        ignoredTeleportCauses = parseIgnoredCauses(causeNames);
-        for (String name : causeNames) {
-            if (name == null || name.isBlank()) continue;
-            try {
-                PlayerTeleportEvent.TeleportCause.valueOf(name.trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                plugin.getLogger().warning("忽略无效的传送原因配置: " + name);
-            }
-        }
-
-        ipLimitEnabled = plugin.getConfig().getBoolean("security.ip-limit.enabled", false);
-        ipLimitMode = plugin.getConfig().getString("security.ip-limit.mode", "global");
-        maxPerIp = Math.max(1, plugin.getConfig().getInt("security.ip-limit.max-per-ip", 1));
-        ipLimitBypassPermission = plugin.getConfig().getString("security.ip-limit.bypass-permission", "yiyunafkpond.bypass.ip");
-        ipLimitMessage = plugin.getConfig().getString("security.ip-limit.message", "&#6CA6CD检测到同IP已有其他角色在挂机池中，已阻止进入！");
+        // 配置由 ConfigManager 统一加载到 Settings，这里保留方法以兼容旧调用
     }
 
-    /** 兼容旧配置：未配置 mode 时按 enabled 布尔值映射（true→ALL，false→OFF）。 */
-    static InterceptMode resolveInterceptMode(String mode, boolean legacyEnabled) {
-        if (mode != null && !mode.isBlank()) {
-            try {
-                return InterceptMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // 非法值由调用方警告，这里回退到 legacy 行为
-            }
-        }
-        return legacyEnabled ? InterceptMode.ALL : InterceptMode.OFF;
+    public void reload() {
+        loadConfig();
     }
 
-    static Set<PlayerTeleportEvent.TeleportCause> parseIgnoredCauses(List<String> names) {
-        Set<PlayerTeleportEvent.TeleportCause> causes = EnumSet.noneOf(PlayerTeleportEvent.TeleportCause.class);
-        if (names == null) return causes;
-        for (String name : names) {
-            if (name == null || name.isBlank()) continue;
-            try {
-                causes.add(PlayerTeleportEvent.TeleportCause.valueOf(name.trim().toUpperCase(Locale.ROOT)));
-            } catch (IllegalArgumentException ignored) {
-                // 非法项由调用方警告
-            }
-        }
-        return causes;
-    }
+    // ==================== 传送拦截 ====================
 
     public void handlePlayerTeleport(PlayerTeleportEvent event) {
-        if (teleportInterceptMode == InterceptMode.OFF) return;
-        if (ignoredTeleportCauses.contains(event.getCause())) return;
+        Settings settings = settings();
+        InterceptMode mode = settings.interceptMode;
+        if (mode == InterceptMode.OFF || mode == InterceptMode.RESTRICTED) return;
+        if (settings.ignoredCauses.contains(event.getCause())) return;
 
         Player player = event.getPlayer();
         Pond targetPool = plugin.getPondManager().getPondByLocation(event.getTo());
         if (targetPool == null) return;
+        if (isAlreadyInPool(player, event.getFrom(), targetPool)) return;
 
-        Pond sourcePool = plugin.getPondManager().getPondByLocation(event.getFrom());
-        boolean staysInSamePool = sourcePool != null && targetPool.getId().equals(sourcePool.getId());
-        if (staysInSamePool) return;
-
-        if (player.hasPermission(teleportBypassPermission)) {
-            plugin.sendPlayerMessage(player, "&#87CEEB您已绕过传送限制，传送到挂机池区域");
+        if (player.hasPermission(settings.teleportBypassPermission)) {
+            plugin.getLanguageManager().send(player, "teleport.bypassed", "pool_name", targetPool.getName());
             return;
         }
 
-        switch (teleportInterceptMode) {
-            // 无权限玩家的传送会被 PlayerListener 的进入权限/IP 检查取消并提示；
-            // 有权限的玩家传送落地后正常开始挂机（真实位置校验兜底），这里无需额外处理。
-            case RESTRICTED -> { }
-            case REDIRECT -> {
-                Location entry = resolveTeleportEntry(targetPool);
-                if (entry != null) {
-                    event.setTo(entry);
-                    plugin.sendPlayerMessage(player,
-                            plugin.getLanguageManager().getMessage("player.teleport-redirect"));
-                } else {
-                    event.setCancelled(true);
-                    plugin.sendPlayerMessage(player, getTeleportInterceptMessage());
-                }
-            }
-            default -> {
-                event.setCancelled(true);
-                plugin.sendPlayerMessage(player, getTeleportInterceptMessage());
+        if (mode == InterceptMode.REDIRECT) {
+            Location entry = resolveTeleportEntry(targetPool);
+            if (entry != null) {
+                event.setTo(entry);
+                plugin.getLanguageManager().send(player, "teleport.redirected", "pool_name", targetPool.getName());
+                return;
             }
         }
+        event.setCancelled(true);
+        plugin.getLanguageManager().send(player, "teleport.blocked", "pool_name", targetPool.getName());
     }
 
-    /** redirect 模式的落点：优先池配置的 teleport-entry-point，世界失效时重新绑定池世界。 */
+    /**
+     * 池内传送（包括坐下、站起这类由插件发起的小范围传送）不算"传送进池"：
+     * 起点在同一个池，或玩家当前就登记在这个池里，都直接放行。
+     */
+    private boolean isAlreadyInPool(Player player, Location from, Pond targetPool) {
+        Pond sourcePool = plugin.getPondManager().resolvePondFor(player, from);
+        if (sourcePool != null && sourcePool.getId().equals(targetPool.getId())) return true;
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        return data != null && data.isAfk() && targetPool.getId().equals(data.getCurrentPondId());
+    }
+
     private Location resolveTeleportEntry(Pond pond) {
         Location entry = pond.getTeleportEntryPoint();
-        if (entry == null) return null;
-        if (pond.getWorld() != null && !pond.getWorld().equals(entry.getWorld())) {
-            entry.setWorld(pond.getWorld());
-        }
-        return entry.getWorld() == null ? null : entry;
+        if (entry == null || pond.getWorld() == null) return null;
+        Location target = entry.clone();
+        target.setWorld(pond.getWorld());
+        return target;
     }
 
-    public boolean canPlayerEnterPool(Player player, Pond pond) {
-        if (pond == null) {
-            return true;
-        }
+    // ==================== 进入权限 ====================
 
+    public boolean canPlayerEnterPool(Player player, Pond pond) {
+        if (pond == null) return true;
         String requiredPermission = pond.getRequiredPermission();
         if (requiredPermission != null && !requiredPermission.isEmpty()) {
             return player.hasPermission(requiredPermission);
         }
-
-        if (!enterPermissionCheckEnabled) {
-            return true;
-        }
-
-        return player.hasPermission("yiyunafkpond.pool.*") ||
-               player.hasPermission("yiyunafkpond.pool." + pond.getId());
+        if (!settings().requirePoolPermission) return true;
+        return hasPoolNode(player, pond);
     }
+
+    /** yiyunafkpond.pool.&lt;池ID&gt;（兼容 1.0.x 文档中的 yiyunafkpond.pond.&lt;池ID&gt;）。 */
+    public static boolean hasPoolNode(Player player, Pond pond) {
+        return player.hasPermission("yiyunafkpond.pool.*")
+                || player.hasPermission("yiyunafkpond.pool." + pond.getId())
+                || player.hasPermission("yiyunafkpond.pond." + pond.getId());
+    }
+
+    // ==================== 同 IP 限制 ====================
 
     public boolean canPlayerEnterPoolByIp(Player player, Pond pond) {
         synchronized (ipIndexLock) {
-            return canPlayerEnterPoolByIpLocked(player, pond);
+            return canEnterByIpLocked(player, pond);
         }
     }
 
-    private boolean canPlayerEnterPoolByIpLocked(Player player, Pond pond) {
-        if (!ipLimitEnabled || pond == null) {
-            return true;
-        }
-
-        if (player.hasPermission(ipLimitBypassPermission)) {
-            return true;
-        }
-
+    private boolean canEnterByIpLocked(Player player, Pond pond) {
+        Settings settings = settings();
+        if (!settings.ipLimitEnabled || pond == null) return true;
+        if (player.hasPermission(settings.ipBypassPermission)) return true;
         String ip = getPlayerIp(player);
-        if (ip == null) {
-            return true;
-        }
-
-        if ("per-pool".equalsIgnoreCase(ipLimitMode)) {
-            int count = getOtherPlayerCountForPool(ip, pond.getId(), player.getUniqueId());
-            return count < maxPerIp;
+        if (ip == null) return true;
+        Map<String, Set<UUID>> poolMap = ipPoolIndex.get(ip);
+        if (poolMap == null) return true;
+        int others;
+        if (settings.ipLimitPerPool) {
+            others = countOtherPlayers(poolMap.get(pond.getId()), player.getUniqueId());
         } else {
-            int count = getOtherPlayerCountGlobal(ip, player.getUniqueId());
-            return count < maxPerIp;
+            Set<UUID> unique = new HashSet<>();
+            poolMap.values().forEach(unique::addAll);
+            unique.remove(player.getUniqueId());
+            others = unique.size();
         }
+        return others < settings.maxPerIp;
     }
 
-    /**
-     * 原子执行 IP 准入检查与索引登记，避免 Folia 多区域并发进入时突破人数上限。
-     */
+    /** 原子执行 IP 准入检查与索引登记，避免 Folia 多区域并发进入时突破人数上限。 */
     public boolean tryRegisterPlayerInPool(Player player, Pond pond) {
         if (pond == null) return false;
         synchronized (ipIndexLock) {
-            if (!canPlayerEnterPoolByIpLocked(player, pond)) return false;
-            registerPlayerInPoolLocked(player, pond.getId());
+            if (!canEnterByIpLocked(player, pond)) return false;
+            registerLocked(player, pond.getId());
             return true;
         }
     }
 
     public void onPlayerEnterPool(Player player, String pondId) {
         synchronized (ipIndexLock) {
-            registerPlayerInPoolLocked(player, pondId);
+            registerLocked(player, pondId);
         }
     }
 
-    private void registerPlayerInPoolLocked(Player player, String pondId) {
+    private void registerLocked(Player player, String pondId) {
         String ip = getPlayerIp(player);
         if (ip == null) return;
-
-        // 重复同步和跨池切换都只允许保留一份 IP 索引。
-        removePlayerFromIpIndexLocked(player.getUniqueId());
+        removeLocked(player.getUniqueId());
         playerIpCache.put(player.getUniqueId(), ip);
         ipPoolIndex.computeIfAbsent(ip, k -> new ConcurrentHashMap<>())
                 .computeIfAbsent(pondId, k -> ConcurrentHashMap.newKeySet())
@@ -234,33 +177,7 @@ public class SecurityManager {
 
     public void onPlayerLeavePool(Player player, String pondId) {
         synchronized (ipIndexLock) {
-            removePlayerFromIpIndexLocked(player.getUniqueId());
-        }
-    }
-
-    private void removePlayerFromIpIndexLocked(UUID uuid) {
-        String ip = playerIpCache.remove(uuid);
-        if (ip == null) return;
-
-        Map<String, Set<UUID>> poolMap = ipPoolIndex.get(ip);
-        if (poolMap == null) return;
-
-        Iterator<Map.Entry<String, Set<UUID>>> it = poolMap.entrySet().iterator();
-        while (it.hasNext()) {
-            Set<UUID> players = it.next().getValue();
-            players.remove(uuid);
-            if (players.isEmpty()) {
-                it.remove();
-            }
-        }
-        if (poolMap.isEmpty()) {
-            ipPoolIndex.remove(ip);
-        }
-    }
-
-    public void onPlayerQuit(UUID uuid) {
-        synchronized (ipIndexLock) {
-            removePlayerFromIpIndexLocked(uuid);
+            removeLocked(player.getUniqueId());
         }
     }
 
@@ -268,29 +185,31 @@ public class SecurityManager {
         onPlayerEnterPool(player, newPondId);
     }
 
+    public void onPlayerQuit(UUID uuid) {
+        synchronized (ipIndexLock) {
+            removeLocked(uuid);
+        }
+    }
+
+    private void removeLocked(UUID uuid) {
+        String ip = playerIpCache.remove(uuid);
+        if (ip == null) return;
+        Map<String, Set<UUID>> poolMap = ipPoolIndex.get(ip);
+        if (poolMap == null) return;
+        Iterator<Map.Entry<String, Set<UUID>>> it = poolMap.entrySet().iterator();
+        while (it.hasNext()) {
+            Set<UUID> players = it.next().getValue();
+            players.remove(uuid);
+            if (players.isEmpty()) it.remove();
+        }
+        if (poolMap.isEmpty()) ipPoolIndex.remove(ip);
+    }
+
     public void clearIpIndex() {
         synchronized (ipIndexLock) {
             ipPoolIndex.clear();
             playerIpCache.clear();
         }
-    }
-
-    private int getOtherPlayerCountForPool(String ip, String pondId, UUID excludedPlayer) {
-        Map<String, Set<UUID>> poolMap = ipPoolIndex.get(ip);
-        if (poolMap == null) return 0;
-        Set<UUID> players = poolMap.get(pondId);
-        return countOtherPlayers(players, excludedPlayer);
-    }
-
-    private int getOtherPlayerCountGlobal(String ip, UUID excludedPlayer) {
-        Map<String, Set<UUID>> poolMap = ipPoolIndex.get(ip);
-        if (poolMap == null) return 0;
-        Set<UUID> uniquePlayers = new HashSet<>();
-        for (Set<UUID> players : poolMap.values()) {
-            uniquePlayers.addAll(players);
-        }
-        uniquePlayers.remove(excludedPlayer);
-        return uniquePlayers.size();
     }
 
     static int countOtherPlayers(Set<UUID> players, UUID excludedPlayer) {
@@ -308,31 +227,29 @@ public class SecurityManager {
         return address.getAddress().getHostAddress();
     }
 
+    // ==================== 查询 ====================
+
     public String getIpLimitMessage() {
-        return ipLimitMessage;
+        return plugin.getLanguageManager().raw("pond.ip-limited");
     }
 
     public boolean isIpLimitEnabled() {
-        return ipLimitEnabled;
-    }
-
-    public void reload() {
-        loadConfig();
+        return settings().ipLimitEnabled;
     }
 
     public InterceptMode getTeleportInterceptMode() {
-        return teleportInterceptMode;
+        return settings().interceptMode;
     }
 
     public boolean isTeleportInterceptEnabled() {
-        return teleportInterceptMode != InterceptMode.OFF;
+        return settings().interceptMode != InterceptMode.OFF;
     }
 
     public String getTeleportInterceptMessage() {
-        return plugin.getLanguageManager().getMessage("player.teleport-intercept");
+        return plugin.getLanguageManager().raw("teleport.blocked");
     }
 
     public String getTeleportBypassPermission() {
-        return teleportBypassPermission;
+        return settings().teleportBypassPermission;
     }
 }
