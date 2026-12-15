@@ -2,7 +2,7 @@
 
 # 📡 YiyunAFKpond Developer API
 
-**版本 1.1.0** · 面向第三方插件开发者的完整接口文档
+**版本 1.1.1** · 面向第三方插件开发者的完整接口文档
 
 ---
 
@@ -23,7 +23,7 @@
 <dependency>
     <groupId>com.github.Chun2919089965</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -36,7 +36,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.1.0")
+    compileOnly("com.github.Chun2919089965:YiyunAFKpond:1.1.1")
 }
 ```
 
@@ -48,7 +48,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.1.0'
+    compileOnly 'com.github.Chun2919089965:YiyunAFKpond:1.1.1'
 }
 ```
 
@@ -57,7 +57,7 @@ dependencies {
 将插件 JAR 安装到本地 Maven 仓库：
 
 ```bash
-mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.1.0 -Dpackaging=jar
+mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -DartifactId=YiyunAFKpond -Dversion=1.1.1 -Dpackaging=jar
 ```
 
 然后在项目中引用：
@@ -66,7 +66,7 @@ mvn install:install-file -Dfile=YiyunAFKpond.jar -DgroupId=com.yiyunafkpond -Dar
 <dependency>
     <groupId>com.yiyunafkpond</groupId>
     <artifactId>YiyunAFKpond</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -87,12 +87,7 @@ public class MyPlugin extends JavaPlugin {
         this.afkApi = YiyunAFKpondAPI.get();
 
         if (afkApi == null) {
-            getLogger().warning("YiyunAFKpond 未安装或未初始化！");
-            return;
-        }
-
-        if (!afkApi.isFullyInitialized()) {
-            getLogger().warning("YiyunAFKpond 尚未完全初始化，请稍后重试！");
+            getLogger().warning("YiyunAFKpond 未安装！");
             return;
         }
 
@@ -101,7 +96,7 @@ public class MyPlugin extends JavaPlugin {
 }
 ```
 
-> **重要**：务必在 `onEnable` 中检查 API 是否为 `null` 以及 `isFullyInitialized()` 是否为 `true`。YiyunAFKpond 在服务器启动时通过 `ServerLoadEvent` 自动完成初始化，核心模块在插件加载后 5 ticks 即就绪，挂机池数据在服务器启动完成后自动加载。
+> **重要**：1.1.1 起，YiyunAFKpond 启用后 `YiyunAFKpondAPI.get()` 立即可用，在你的 `onEnable` 中就能拿到（只要 plugin.yml 声明了软依赖，`null` 只表示没装 YiyunAFKpond）。挂机池数据在服务器启动完成（`ServerLoadEvent`）后才加载，启动期间 `getAllPonds()` 等方法会返回空结果；需要读取挂机池时，可以在服务器启动完成后再查询，或先检查 `isFullyInitialized()`。
 
 ### 3. plugin.yml 声明软依赖
 
@@ -556,14 +551,19 @@ int count = api.getTotalAfkPlayerCount();
 
 | 方法 | 返回类型 | 说明 |
 |---|---|---|
-| `getServerExpDailyLimit()` | `long` | 服务器经验每日总上限（0 = 无限制） |
-| `getServerMoneyDailyLimit()` | `double` | 服务器金币每日总上限 |
-| `getServerPointDailyLimit()` | `double` | 服务器点券每日总上限 |
+| `getServerExpDailyLimit()` | `long` | 服务器经验每日总上限（0 = 无限制，-1 = 全服已禁用） |
+| `getServerMoneyDailyLimit()` | `double` | 服务器金币每日总上限（0 = 无限制，-1 = 全服已禁用） |
+| `getServerPointDailyLimit()` | `double` | 服务器点券每日总上限（0 = 无限制，-1 = 全服已禁用） |
+| `isServerRewardDisabled(String type)` | `boolean` | 某种奖励（`exp` / `money` / `points`）是否被全服禁用（1.1.1 新增） |
+
+config.yml 的 `server-daily-limit` 写 `off` 时，对应奖励在所有挂机池都不发放，上面的方法返回 `-1`。
 
 ```java
 long expLimit = api.getServerExpDailyLimit();
 if (expLimit > 0) {
     getLogger().info("经验每日上限: " + expLimit);
+} else if (api.isServerRewardDisabled("exp")) {
+    getLogger().info("经验奖励已在全服禁用");
 }
 ```
 
@@ -748,6 +748,13 @@ public void showPlayerEarnings(Player player) {
 
 ---
 
+## 🔄 1.1.1 变化
+
+- `YiyunAFKpondAPI.get()` 在 YiyunAFKpond 启用后立即可用，不再需要等待 5 tick。
+- `getServerExpDailyLimit()` 等全服上限方法在对应奖励被全服禁用（`server-daily-limit` 写 `off`）时返回 `-1`；新增 `isServerRewardDisabled(String)`。
+- `Pond#getCustomRewards()` 中的自定义数值会以 `custom-rewards` 写入 ponds.yml，从 1.0.x 升级时不再丢失。
+- 重叠的挂机池中，重叠部分固定算作范围更小的池（`getPondByLocation` 的结果不再随重载变化）。
+
 ## 🔄 1.1.0 兼容性说明
 
 - 所有 1.0.x 的 API 方法签名保持不变，已编译的扩展插件无需重新编译。
@@ -762,7 +769,7 @@ public void showPlayerEarnings(Player player) {
 ## ⚠️ 注意事项
 
 1. **线程安全**：所有 API 方法均可在主线程（Folia 下为玩家所在区域线程）调用。读写磁盘/数据库的操作全部在插件自己的存储线程上排队执行，不会阻塞主线程。
-2. **空值检查**：始终检查 `YiyunAFKpondAPI.get()` 是否为 `null`，以及 `isFullyInitialized()` 是否为 `true`。
+2. **空值检查**：始终检查 `YiyunAFKpondAPI.get()` 是否为 `null`（没装插件时为 `null`）；需要读取挂机池数据时，先确认 `isFullyInitialized()` 为 `true`。
    玩家数据只在玩家在线时常驻内存，`getPlayerData(player)` 对离线玩家返回 `null`。
 3. **数据一致性**：通过 `setPlayerAfk` / `setPlayerNotAfk` 修改状态不会触发进入/离开消息和 Title 显示。如需完整流程，请将玩家传送到池区域内。
 4. **Pond 对象可变性**：通过 API 获取的 `Pond` 对象是引用而非副本，通过 setter 修改属性会影响插件内部状态。修改后需调用 `plugin.getPondManager().savePonds(true)` 持久化。

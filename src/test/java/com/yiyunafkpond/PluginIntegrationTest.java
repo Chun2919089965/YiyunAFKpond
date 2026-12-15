@@ -5,14 +5,17 @@ import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.WorldMock;
 import be.seeseemelk.mockbukkit.command.ConsoleCommandSenderMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
+import com.yiyunafkpond.api.YiyunAFKpondAPI;
 import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import com.yiyunafkpond.util.ColorUtil;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Location;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.ArmorStand;
+import org.bukkit.permissions.PermissionAttachment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -473,6 +476,218 @@ class PluginIntegrationTest {
         PlayerData stored = plugin.getDataManager().loadAsync(player.getUniqueId()).get();
         assertEquals(exp, stored.getTotalXpGained());
         assertTrue(new File(plugin.getDataFolder(), "data/" + player.getUniqueId() + ".yml").exists());
+    }
+
+    // ==================== 1.1.1 ====================
+
+    private static final String CONFIG_HEADER = "config-version: 2\n";
+
+    private List<String> bossBarTitles(PlayerMock player) {
+        List<String> titles = new ArrayList<>();
+        for (BossBar bar : player.activeBossBars()) titles.add(plain(bar.name()));
+        return titles;
+    }
+
+    private PlayerData enterTestPond(PlayerMock player) {
+        player.teleport(new Location(world, 50, 64, 50));
+        server.getScheduler().performTicks(2);
+        player.simulatePlayerMove(new Location(world, 5, 64, 5));
+        server.getScheduler().performTicks(2);
+        PlayerData data = plugin.getDataManager().getPlayerDataIfLoaded(player.getUniqueId());
+        assertTrue(data.isAfk());
+        return data;
+    }
+
+    @Test
+    void apiIsAvailableRightAfterEnable() {
+        plugin = MockBukkit.load(YiyunAFKpond.class);
+        assertNotNull(YiyunAFKpondAPI.get(), "依赖本插件的插件在自己的 onEnable 里就应能拿到 API");
+        assertEquals(0, YiyunAFKpondAPI.get().getServerExpDailyLimit());
+        server.getScheduler().performTicks(10);
+        assertTrue(plugin.isFullyInitialized());
+    }
+
+    @Test
+    void unlimitedPondShowsCountdownBossBarRightAway() throws IOException {
+        start(Map.of());
+        createTestPond().setExpInterval(5);
+        PlayerMock player = addPlayer("Barry");
+        enterTestPond(player);
+
+        // 进池后不用等下一轮刷新，BossBar 立即出现
+        assertEquals(1, plugin.getUiManager().getBossBarCount(player.getUniqueId()));
+        List<String> titles = bossBarTitles(player);
+        assertEquals(1, titles.size(), titles::toString);
+        assertTrue(titles.get(0).contains("/不限"), titles::toString);
+        assertTrue(titles.get(0).contains("后发放"), titles::toString);
+    }
+
+    @Test
+    void unlimitedPondBossBarCanStillBeHidden() throws IOException {
+        start(Map.of("config.yml", CONFIG_HEADER + """
+                display:
+                  bossbar:
+                    hide-when-unlimited: true
+                """));
+        createTestPond();
+        PlayerMock player = addPlayer("Hidden");
+        enterTestPond(player);
+        server.getScheduler().performTicks(25);
+        assertEquals(0, plugin.getUiManager().getBossBarCount(player.getUniqueId()));
+    }
+
+    @Test
+    void bossBarFollowsTheLimitThatRunsOutFirst() throws IOException {
+        start(Map.of("config.yml", CONFIG_HEADER + """
+                server-daily-limit:
+                  exp: 1000
+                """));
+        Pond pond = createTestPond();
+        pond.setExpInterval(600);
+        PlayerMock player = addPlayer("Limits");
+        PlayerData data = enterTestPond(player);
+
+        // 池没有上限、全服有：按全服上限显示
+        List<String> titles = bossBarTitles(player);
+        assertTrue(titles.get(0).contains("(全服) 0/1000"), titles::toString);
+
+        // 本池还剩 2000，全服只剩 50：全服先卡住
+        pond.setExpMaxDaily(2000);
+        data.addTodayExp("elsewhere", 950);
+        server.getScheduler().performTicks(25);
+        titles = bossBarTitles(player);
+        assertTrue(titles.get(0).contains("(全服) 950/1000"), titles::toString);
+
+        // 本池只剩 30：本池先卡住
+        pond.setExpMaxDaily(30);
+        server.getScheduler().performTicks(25);
+        titles = bossBarTitles(player);
+        assertTrue(titles.get(0).contains("(本池) 0/30"), titles::toString);
+    }
+
+    @Test
+    void serverDisabledRewardIsSkippedSilently() throws IOException {
+        start(Map.of("config.yml", CONFIG_HEADER + """
+                server-daily-limit:
+                  exp: off
+                """));
+        assertTrue(plugin.getRewardManager().isServerDisabled(com.yiyunafkpond.reward.RewardSession.Kind.EXP));
+        assertEquals(-1, YiyunAFKpondAPI.get().getServerExpDailyLimit());
+        assertTrue(YiyunAFKpondAPI.get().isServerRewardDisabled("exp"));
+
+        createTestPond();
+        PlayerMock player = addPlayer("NoExp");
+        PlayerData data = enterTestPond(player);
+        server.getScheduler().performTicks(20 * 3);
+
+        assertEquals(0, data.getDailyExpByPool("test"), "全服禁用的奖励不发放");
+        assertTrue(data.getTotalAfkTime() > 0, "挂机时间照常累计");
+        assertFalse(anyContains(drain(player), "上限"), "禁用不是领满，不应提示达到上限");
+        assertEquals(-1, plugin.getRewardManager().getSecondsUntil(player.getUniqueId(),
+                com.yiyunafkpond.reward.RewardSession.Kind.EXP));
+        assertEquals(0, plugin.getUiManager().getBossBarCount(player.getUniqueId()));
+        assertTrue(anyContains(run("yafk info test"), "全服已禁用"));
+    }
+
+    @Test
+    void playerWhoLosesPermissionInsideIsNotFrozen() throws IOException {
+        start(Map.of());
+        Pond pond = createTestPond();
+        pond.setRequiredPermission("vip.afk");
+        PlayerMock player = addPlayer("Vip");
+        PermissionAttachment vip = player.addAttachment(plugin, "vip.afk", true);
+        PlayerData data = enterTestPond(player);
+        drain(player);
+
+        // VIP 到期：下一次位置校正时停止挂机，并提示一次
+        vip.setPermission("vip.afk", false);
+        server.getScheduler().performTicks(25);
+        assertFalse(data.isAfk());
+        assertEquals(1, drain(player).stream().filter(line -> line.contains("没有进入")).count());
+
+        // 在池里走动、走出池子都不应被拦，也不刷屏
+        assertFalse(player.simulatePlayerMove(new Location(world, 6, 64, 5)).isCancelled());
+        assertFalse(player.simulatePlayerMove(new Location(world, 7, 64, 5)).isCancelled());
+        assertFalse(player.simulatePlayerMove(new Location(world, 50, 64, 50)).isCancelled());
+        assertFalse(anyContains(drain(player), "没有进入"));
+
+        // 从池外往里走仍然被拦
+        assertTrue(player.simulatePlayerMove(new Location(world, 5, 64, 5)).isCancelled());
+        assertFalse(data.isAfk());
+    }
+
+    @Test
+    void repeatedDeniedEntryOnlyWarnsOnce() throws IOException {
+        start(Map.of());
+        createTestPond().setRequiredPermission("vip.afk");
+        PlayerMock player = addPlayer("Pusher");
+        player.teleport(new Location(world, 50, 64, 50));
+        server.getScheduler().performTicks(2);
+        drain(player);
+
+        for (int i = 0; i < 10; i++) {
+            assertTrue(player.simulatePlayerMove(new Location(world, 5, 64, 5)).isCancelled());
+        }
+        assertEquals(1, drain(player).stream().filter(line -> line.contains("没有进入")).count(),
+                "贴着边界往里走不应刷屏");
+    }
+
+    @Test
+    void manualEditsToPondsFileAreNotLost() throws IOException {
+        start(Map.of());
+        File folder = plugin.getDataFolder();
+        File ponds = new File(folder, "ponds.yml");
+
+        // 手动改了文件、还没重新加载时插件就保存了一次：保存前先备份手动修改
+        String edited = read("ponds.yml").replace("示例挂机池", "手动改的名字");
+        Files.writeString(ponds.toPath(), edited, StandardCharsets.UTF_8);
+        plugin.getPondManager().savePonds();
+        File[] backups = folder.listFiles((dir, name) -> name.startsWith("ponds.yml.") && name.endsWith(".bak"));
+        assertNotNull(backups);
+        assertEquals(1, backups.length);
+        assertTrue(Files.readString(backups[0].toPath(), StandardCharsets.UTF_8).contains("手动改的名字"));
+
+        // 关服时文件被手动改过：不覆盖，下次启动以文件为准
+        String edited2 = read("ponds.yml") + "\n# 关服前手动加的一行\n";
+        Files.writeString(ponds.toPath(), edited2, StandardCharsets.UTF_8);
+        server.getPluginManager().disablePlugin(plugin);
+        assertEquals(edited2, read("ponds.yml"));
+    }
+
+    @Test
+    void tpUsesTheSameEntryPermissionAndShowsIt() throws IOException {
+        start(Map.of());
+        createTestPond().setRequiredPermission("vip.afk");
+        PlayerMock player = addPlayer("Porter");
+        player.addAttachment(plugin, "yiyunafkpond.use", true);
+        player.addAttachment(plugin, "yiyunafkpond.admin.tp", true);
+        player.addAttachment(plugin, "yiyunafkpond.bypass.teleport", true);
+        player.teleport(new Location(world, 50, 64, 50));
+        server.getScheduler().performTicks(2);
+        drain(player);
+
+        player.performCommand("yafk tp test");
+        server.getScheduler().performTicks(2);
+        List<String> lines = drain(player);
+        assertTrue(anyContains(lines, "需要 vip.afk"), lines::toString);
+        assertEquals(50, player.getLocation().getBlockX(), "没有进入权限时不传送");
+    }
+
+    @Test
+    void bareCommandGoesThroughNormalChecks() throws IOException {
+        start(Map.of());
+        assertTrue(anyContains(run("yafk"), "/yafk create"), "控制台不带参数显示帮助");
+    }
+
+    @Test
+    void overlappingPondsPreferTheSmallerOne() throws IOException {
+        start(Map.of());
+        plugin.getPondManager().createPond("zz-small", "小池", world,
+                new Location(world, 4, 64, 4), new Location(world, 6, 66, 6));
+        plugin.getPondManager().createPond("aa-big", "大池", world,
+                new Location(world, 0, 60, 0), new Location(world, 20, 80, 20));
+        assertEquals("zz-small", plugin.getPondManager().getPondByLocation(new Location(world, 5, 65, 5)).getId());
+        assertEquals("aa-big", plugin.getPondManager().getPondByLocation(new Location(world, 15, 65, 15)).getId());
     }
 
     @Test

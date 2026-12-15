@@ -60,6 +60,14 @@ public class PlayerListener implements Listener {
     private record PendingLeave(String pondId, RewardSession session, long id, boolean announce) {
     }
 
+    /** 同一个池、同一种拒绝原因的提示，冷却时间内只发一次（防止贴着边界往里走时刷屏）。 */
+    private static final long DENY_NOTICE_COOLDOWN_MS = 3000L;
+
+    private record DenyNotice(String pondId, SyncResult result, long time) {
+    }
+
+    private final Map<UUID, DenyNotice> lastDenyNotices = new ConcurrentHashMap<>();
+
     public PlayerListener(YiyunAFKpond plugin) {
         this.plugin = plugin;
     }
@@ -98,6 +106,7 @@ public class PlayerListener implements Listener {
         internalTeleportTargets.remove(uuid);
         pendingMountReturns.remove(uuid);
         pendingLeaves.remove(uuid);
+        lastDenyNotices.remove(uuid);
 
         if (data != null) {
             data.setCurrentPondId(null);
@@ -113,7 +122,7 @@ public class PlayerListener implements Listener {
         Player player = event.getPlayer();
         if (pendingMountReturns.containsKey(player.getUniqueId())) return;
         if (!hasBlockPositionChanged(event.getFrom(), event.getTo())) return;
-        syncPlayerPondState(player, event.getTo(), true, event, true);
+        syncPlayerPondState(player, event.getFrom(), event.getTo(), true, event, true);
     }
 
     @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
@@ -129,7 +138,7 @@ public class PlayerListener implements Listener {
         Location to = event.getTo();
         if (!hasBlockPositionChanged(event.getFrom(), to)) return;
 
-        SyncResult result = syncPlayerPondState(player, to, true, event, true);
+        SyncResult result = syncPlayerPondState(player, event.getFrom(), to, true, event, true);
         if (result.isDenied() || event.isCancelled()) return;
         // 传送完成后复核一次，兼容 Folia 以及其他插件随后取消传送的情况
         schedulePresenceSync(player, 2L, false, null);
@@ -204,10 +213,15 @@ public class PlayerListener implements Listener {
     public void reconcilePlayerPondState(Player player, boolean sendMessage) {
         if (player == null || !player.isOnline() || !plugin.isPondsLoaded()) return;
         if (pendingMountReturns.containsKey(player.getUniqueId())) return;
-        syncPlayerPondState(player, player.getLocation(), sendMessage, null, false);
+        syncPlayerPondState(player, null, player.getLocation(), sendMessage, null, false);
     }
 
-    private SyncResult syncPlayerPondState(Player player, Location target, boolean sendMessage,
+    /**
+     * @param from 移动/传送的起点；没有起点（位置校正、重扫）时为 null
+     * @param event 可取消的移动/传送事件：只有"从池外进入无权进入的池"才会被取消，
+     *              已经站在池里的玩家（比如权限刚到期）可以正常走出去
+     */
+    private SyncResult syncPlayerPondState(Player player, Location from, Location target, boolean sendMessage,
                                            Cancellable event, boolean keepStateOnDenial) {
         if (!plugin.isPondsLoaded()) return SyncResult.SYNCHRONIZED;
         PlayerData data = plugin.getDataManager().getOrCreatePlayerData(player);
@@ -236,8 +250,9 @@ public class PlayerListener implements Listener {
         if (targetPond.getId().equals(storedPondId)) {
             SyncResult access = checkEntryAccess(player, targetPond);
             if (access.isDenied()) {
+                // 正在池内挂机时失去资格（权限到期、同 IP 限制等）：停止挂机并提示一次，但不拦玩家走动
                 handleLeave(player, storedPondId, data, false);
-                denyEntry(player, targetPond, access, sendMessage, event);
+                denyEntry(player, targetPond, access, true, null);
                 return access;
             }
             // 状态相同但索引可能在重载时被清空，静默修复
@@ -256,7 +271,9 @@ public class PlayerListener implements Listener {
             if (!keepStateOnDenial && storedPondId != null) {
                 handleLeave(player, storedPondId, data, false);
             }
-            denyEntry(player, targetPond, access, sendMessage, event);
+            // 只拦"从池外进来"的移动/传送；本来就在这个池里（没有资格挂机）的玩家照常走动，也不重复提示
+            boolean entering = from == null || !plugin.getPondManager().isInside(player, from, targetPond);
+            denyEntry(player, targetPond, access, sendMessage && entering, entering ? event : null);
             return access;
         }
 
@@ -274,12 +291,20 @@ public class PlayerListener implements Listener {
         return SyncResult.SYNCHRONIZED;
     }
 
-    private void denyEntry(Player player, Pond pond, SyncResult result, boolean sendMessage, Cancellable event) {
-        if (sendMessage) {
-            String key = result == SyncResult.DENIED_IP ? "pond.ip-limited" : "pond.no-permission";
-            plugin.getLanguageManager().send(player, key, "pool_name", pond.getName(), "pool_id", pond.getId());
-        }
+    private void denyEntry(Player player, Pond pond, SyncResult result, boolean notify, Cancellable event) {
         if (event != null) event.setCancelled(true);
+        if (!notify) return;
+
+        UUID uuid = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        DenyNotice last = lastDenyNotices.get(uuid);
+        if (last != null && last.pondId().equals(pond.getId()) && last.result() == result
+                && now - last.time() < DENY_NOTICE_COOLDOWN_MS) {
+            return;
+        }
+        lastDenyNotices.put(uuid, new DenyNotice(pond.getId(), result, now));
+        String key = result == SyncResult.DENIED_IP ? "pond.ip-limited" : "pond.no-permission";
+        plugin.getLanguageManager().send(player, key, "pool_name", pond.getName(), "pool_id", pond.getId());
     }
 
     private void clearInvalidPresence(Player player, PlayerData data, String pondId) {
@@ -391,7 +416,8 @@ public class PlayerListener implements Listener {
             delayedSyncGenerations.remove(uuid, generation);
             if (!player.isOnline() || !plugin.isPondsLoaded()) return;
 
-            SyncResult result = syncPlayerPondState(player, player.getLocation(), sendMessage, null, deniedReturn != null);
+            SyncResult result = syncPlayerPondState(player, deniedReturn, player.getLocation(), sendMessage, null,
+                    deniedReturn != null);
             if (result.isDenied() && deniedReturn != null) {
                 rollbackDeniedMount(player, deniedReturn);
             }

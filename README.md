@@ -15,7 +15,7 @@
 | 公平计时 | ⏱️ 玩家需要在池内**连续待满间隔**才发奖，临时蹭进来拿不到整份奖励 |
 | 提示不刷屏 | 💬 同一秒的多种奖励**合并成一行**显示在动作栏，聊天栏只留重要消息 |
 | 家具/座椅 | 🪑 坐椅子、骑乘时使用放宽判定，**不会被误判离开**；离开后 2 秒内回来不提示、计时不中断 |
-| 界面 | 📊 BossBar（分开或合并）、动作栏、标题、音效，全部可配置 |
+| 界面 | 📊 BossBar（分开或合并，自动按本池/全服中先到的上限显示进度，没有上限时显示发放倒计时）、动作栏、标题、音效，全部可配置 |
 | 配置 | 🧾 分层清晰的 YAML，`5-20`、`30s` 这样的直观写法，配错会在控制台**指出具体位置** |
 | 文字 | 🎨 所有提示都在 messages.yml，支持 MiniMessage 渐变/点击/悬停，**改一处配色全局生效** |
 | 存储 | 💾 YAML / SQLite / MySQL（兼容 MariaDB），全部读写在独立线程排队执行，不卡主线程 |
@@ -42,7 +42,7 @@
 
 ### 安装
 
-1. 把 `YiyunAFKpond-1.1.0.jar` 放进 `plugins/`
+1. 把 `YiyunAFKpond-1.1.1.jar` 放进 `plugins/`
 2. 重启服务器
 3. 从 1.0.x 升级的服主无需手动改配置：首次启动会自动转换为新格式，原文件备份为 `*.v1.bak`
 
@@ -187,6 +187,11 @@ presence:
 daily-reset:
   time: "00:00"            # 每天几点开始新的一天
 
+server-daily-limit:        # 一个玩家在所有池加起来每天最多获得多少
+  exp: 0                   # 0 = 不限
+  money: 100000            # 数字 = 上限
+  points: off              # off = 全服不发这种奖励
+
 display:
   notify:
     rewards: actionbar     # chat / actionbar / off
@@ -196,6 +201,7 @@ display:
     enter: "block.note_block.chime:0.6:1.4"
   bossbar:
     mode: separate         # separate / combined
+    hide-when-unlimited: false  # 没有上限时显示距离下次发放的进度
 
 security:
   teleport-intercept:

@@ -126,6 +126,34 @@ class ConfigMigratorTest {
     }
 
     @Test
+    void refreshesOnlyUntouchedOldDefaultTexts() {
+        YamlConfiguration defaults = TestResources.bundled("messages.yml");
+        String oldExp = ConfigMigrator.REVISED_MESSAGE_DEFAULTS.get("bossbar.exp").get(0);
+        YamlConfiguration user = TestResources.yaml("""
+                config-version: 2
+                bossbar:
+                  money: "<gold>我自己改的金币条 {today}/{max}"
+                """);
+        user.set("bossbar.exp", oldExp);
+
+        assertTrue(ConfigMigrator.refreshUnchangedDefaults(user, defaults, ConfigMigrator.REVISED_MESSAGE_DEFAULTS));
+        assertEquals(defaults.getString("bossbar.exp"), user.getString("bossbar.exp"), "没改过的旧默认文字换成新版");
+        assertTrue(user.getString("bossbar.exp").contains("{scope}"));
+        assertEquals("<gold>我自己改的金币条 {today}/{max}", user.getString("bossbar.money"), "改过的文字保持不动");
+        assertFalse(ConfigMigrator.refreshUnchangedDefaults(user, defaults, ConfigMigrator.REVISED_MESSAGE_DEFAULTS));
+    }
+
+    @Test
+    void revisedDefaultsStillExistInBundledMessages() {
+        YamlConfiguration defaults = TestResources.bundled("messages.yml");
+        for (String key : ConfigMigrator.REVISED_MESSAGE_DEFAULTS.keySet()) {
+            assertTrue(defaults.isString(key), "messages.yml 缺少 " + key);
+            assertFalse(ConfigMigrator.REVISED_MESSAGE_DEFAULTS.get(key).contains(defaults.getString(key)),
+                    key + " 的新默认文字不应和旧默认文字相同");
+        }
+    }
+
+    @Test
     void bundledFilesAreCurrentVersion() {
         assertEquals(ConfigMigrator.CONFIG_VERSION, TestResources.bundled("config.yml").getInt("config-version"));
         assertEquals(ConfigMigrator.CONFIG_VERSION, TestResources.bundled("messages.yml").getInt("config-version"));

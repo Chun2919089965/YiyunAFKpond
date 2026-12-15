@@ -102,6 +102,7 @@ public class RewardManager {
     public void cleanupPlayerData(UUID uuid) {
         sessions.remove(uuid);
         lastLimitMessage.keySet().removeIf(key -> key.startsWith(uuid.toString()));
+        itemRewardService.cleanup(uuid);
     }
 
     /** 玩家距离指定奖励的下一次发放还有多少秒；不在池内或该奖励未开启返回 -1。 */
@@ -110,8 +111,40 @@ public class RewardManager {
         if (session == null) return -1;
         Pond pond = plugin.getPondManager().getPond(session.getPondId());
         if (pond == null) return -1;
-        long interval = intervalOf(pond, kind);
+        long interval = effectiveInterval(pond, kind);
         return interval <= 0 ? -1 : session.remaining(kind, interval);
+    }
+
+    /** 当前这一轮已经过去的比例（0~1），用于 BossBar 倒计时进度；不在池内或该奖励未开启返回 -1。 */
+    public double getCycleProgress(UUID uuid, Kind kind) {
+        RewardSession session = sessions.get(uuid);
+        if (session == null) return -1;
+        Pond pond = plugin.getPondManager().getPond(session.getPondId());
+        if (pond == null) return -1;
+        long interval = effectiveInterval(pond, kind);
+        if (interval <= 0) return -1;
+        return Math.min(1.0, Math.max(0.0, session.elapsed(kind) / (double) interval));
+    }
+
+    /** 该奖励的全服每日上限（config.yml → server-daily-limit）。物品和命令奖励没有全服上限。 */
+    public Settings.ServerLimit serverLimit(Kind kind) {
+        Settings settings = plugin.getConfigManager().getSettings();
+        return switch (kind) {
+            case EXP -> settings.serverExp;
+            case MONEY -> settings.serverMoney;
+            case POINTS -> settings.serverPoints;
+            case ITEMS, COMMANDS -> Settings.ServerLimit.UNLIMITED;
+        };
+    }
+
+    /** 该奖励是否在 config.yml 中被全服禁用（server-daily-limit 写了 off）。 */
+    public boolean isServerDisabled(Kind kind) {
+        return serverLimit(kind).disabled();
+    }
+
+    /** 实际生效的间隔：池里没开启或全服已禁用都返回 0。 */
+    public long effectiveInterval(Pond pond, Kind kind) {
+        return isServerDisabled(kind) ? 0 : intervalOf(pond, kind);
     }
 
     /** 最近的一次奖励还有多少秒；没有任何奖励时返回 -1。 */
@@ -135,7 +168,7 @@ public class RewardManager {
         return best == Long.MAX_VALUE ? 0 : (int) best;
     }
 
-    /** 奖励间隔（秒）；未开启返回 0。 */
+    /** 池里配置的奖励间隔（秒）；未开启返回 0。不考虑全服禁用，见 {@link #effectiveInterval}。 */
     public static long intervalOf(Pond pond, Kind kind) {
         return switch (kind) {
             case EXP -> pond.isExpEnabled() ? pond.getExpInterval() : 0;
@@ -173,7 +206,7 @@ public class RewardManager {
 
         List<Component> granted = new ArrayList<>();
         for (Kind kind : Kind.values()) {
-            long interval = intervalOf(pond, kind);
+            long interval = effectiveInterval(pond, kind);
             if (interval <= 0) {
                 session.reset(kind);
                 continue;
@@ -215,8 +248,7 @@ public class RewardManager {
     private void grantExp(Player player, PlayerData data, Pond pond, List<Component> granted) {
         long amount = (long) Math.floor(roll(pond.getExpRange(), true) * pond.getXpRate());
         if (amount <= 0) return;
-        Settings settings = plugin.getConfigManager().getSettings();
-        long capped = (long) cap(player, pond, "exp", amount, data.getTodayExp(), settings.serverExpLimit,
+        long capped = (long) cap(player, pond, "exp", amount, data.getTodayExp(), serverLimit(Kind.EXP).max(),
                 data.getDailyExpByPool(pond.getId()), pond.getExpMaxDaily());
         if (capped <= 0) return;
 
@@ -230,8 +262,7 @@ public class RewardManager {
         if (!player.hasPermission("yiyunafkpond.reward.money")) return;
         double amount = roundMoney(roll(pond.getMoneyRange(), false) * pond.getMoneyRate());
         if (amount < 0.01) return;
-        Settings settings = plugin.getConfigManager().getSettings();
-        double capped = roundMoney(cap(player, pond, "money", amount, data.getTodayMoney(), settings.serverMoneyLimit,
+        double capped = roundMoney(cap(player, pond, "money", amount, data.getTodayMoney(), serverLimit(Kind.MONEY).max(),
                 data.getDailyMoneyByPool(pond.getId()), pond.getMoneyMaxDaily()));
         if (capped < 0.01) return;
         if (!plugin.getHookManager().depositMoney(player, capped)) return;
@@ -245,8 +276,7 @@ public class RewardManager {
         if (!player.hasPermission("yiyunafkpond.reward.point")) return;
         int amount = (int) Math.floor(roll(pond.getPointRange(), true) * pond.getPointRate());
         if (amount < 1) return;
-        Settings settings = plugin.getConfigManager().getSettings();
-        int capped = (int) cap(player, pond, "points", amount, data.getTodayPoint(), settings.serverPointLimit,
+        int capped = (int) cap(player, pond, "points", amount, data.getTodayPoint(), serverLimit(Kind.POINTS).max(),
                 data.getDailyPointByPool(pond.getId()), pond.getPointMaxDaily());
         if (capped < 1) return;
         if (!plugin.getHookManager().depositPoint(player, capped)) return;

@@ -47,6 +47,11 @@ public final class RewardSession {
         return Math.max(1L, interval - elapsed[kind.ordinal()]);
     }
 
+    /** 这一轮已经累计了多少秒。 */
+    public synchronized long elapsed(Kind kind) {
+        return elapsed[kind.ordinal()];
+    }
+
     /** 奖励关闭时清零，避免重新开启后立刻发放。 */
     public synchronized void reset(Kind kind) {
         elapsed[kind.ordinal()] = 0;

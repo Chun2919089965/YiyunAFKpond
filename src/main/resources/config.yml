@@ -34,7 +34,9 @@ daily-reset:
   # 每天几点开始新的一天（24 小时制）。每日上限、今日统计都按这个时间清零
   time: "00:00"
 
-# 全服每日上限：一个玩家在所有挂机池里加起来每天最多获得多少（0 = 不限）
+# 全服每日上限：一个玩家在所有挂机池里加起来每天最多获得多少
+#   数字 = 上限    0 = 不限    off = 全服不发这种奖励（所有挂机池都不发）
+# 只管经验、金币、点券；物品和命令奖励请在 ponds.yml 中按池关闭
 server-daily-limit:
   exp: 0
   money: 100000
@@ -62,7 +64,9 @@ display:
     leave: "block.note_block.chime:0.6:0.8"
     reward: ""
 
-  # 屏幕顶部的进度条：显示今天在当前池离每日上限还差多少
+  # 屏幕顶部的进度条：显示今天离每日上限还差多少。
+  # 本池上限和全服上限都有时，显示剩余更少（会先达到）的那个，标题里会注明"本池"或"全服"。
+  # 玩家拿不到的奖励不显示（没装 Vault / PlayerPoints、没有对应的 yiyunafkpond.reward.* 权限、全服已禁用）
   bossbar:
     enabled: true
     # separate = 经验/金币/点券各一条；combined = 合并成一条
@@ -70,8 +74,9 @@ display:
     style: NOTCHED_20      # PROGRESS / NOTCHED_6 / NOTCHED_10 / NOTCHED_12 / NOTCHED_20
     dynamic-color: true    # 按进度自动变色：蓝 → 绿 → 黄 → 红
     hide-when-full: true   # 达到上限后隐藏
-    hide-when-unlimited: true  # 没有设置上限时不显示
-    # dynamic-color 关闭时使用的颜色：BLUE / GREEN / PINK / PURPLE / RED / WHITE / YELLOW
+    # 本池和全服都没有上限时：false = 显示距离下次发放的进度；true = 不显示
+    hide-when-unlimited: false
+    # dynamic-color 关闭时、以及显示倒计时进度时使用的颜色：BLUE / GREEN / PINK / PURPLE / RED / WHITE / YELLOW
     colors:
       exp: GREEN
       money: YELLOW

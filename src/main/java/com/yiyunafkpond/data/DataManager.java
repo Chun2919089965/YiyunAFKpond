@@ -40,7 +40,8 @@ public class DataManager {
     private static final long FLUSH_INTERVAL_TICKS = 200L;
     private static final long CLEANUP_INTERVAL_TICKS = 20L * 60L * 60L;
     private static final int DAILY_DATA_RETENTION_DAYS = 30;
-    private static final long PRELOAD_TTL_MS = 60_000L;
+    /** 预读结果的有效期：覆盖下载资源包等较慢的登录流程。 */
+    private static final long PRELOAD_TTL_MS = 5 * 60_000L;
 
     private final YiyunAFKpond plugin;
     private final Logger logger;
@@ -53,6 +54,7 @@ public class DataManager {
     private WrappedTask flushTask;
     private WrappedTask cleanupTask;
 
+    /** 登录阶段预读的结果；data 为 null 表示已确认存储里没有这个玩家（新玩家）。 */
     private record Preloaded(PlayerData data, long time) {
     }
 
@@ -106,9 +108,8 @@ public class DataManager {
         if (online.containsKey(uuid)) return;
         try {
             PlayerData data = io.submit(() -> storage.load(uuid)).get(10, TimeUnit.SECONDS);
-            if (data != null) {
-                preloaded.put(uuid, new Preloaded(data, System.currentTimeMillis()));
-            }
+            // 新玩家也记一笔"没有数据"，进服时就不用再在主线程查一次存储
+            preloaded.put(uuid, new Preloaded(data, System.currentTimeMillis()));
         } catch (Exception e) {
             logger.warning("预加载玩家数据失败（进服时会重试）: " + uuid + " - " + e.getMessage());
         }
@@ -121,8 +122,13 @@ public class DataManager {
         if (data == null) {
             data = online.computeIfAbsent(uuid, id -> {
                 Preloaded cached = preloaded.remove(id);
-                if (cached != null) return cached.data();
-                PlayerData loaded = loadBlocking(id);
+                PlayerData loaded;
+                if (cached != null && System.currentTimeMillis() - cached.time() <= PRELOAD_TTL_MS) {
+                    loaded = cached.data();
+                } else {
+                    // 没有预读结果（插件热加载、预读失败等少见情况）才在这里同步读取
+                    loaded = loadBlocking(id);
+                }
                 return loaded != null ? loaded : new PlayerData(id, player.getName());
             });
         }
@@ -177,7 +183,7 @@ public class DataManager {
         PlayerData data = online.remove(uuid);
         dirty.remove(uuid);
         if (data == null) return;
-        // 如果同一账号正在重新登录，让预加载拿到最新数据
+        // 如果同一账号正在重新登录，让预加载拿到最新数据（包括之前预读到"没有数据"的情况）
         preloaded.computeIfPresent(uuid, (id, old) -> new Preloaded(data, System.currentTimeMillis()));
         saveAsync(data);
     }

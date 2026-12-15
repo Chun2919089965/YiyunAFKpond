@@ -76,9 +76,10 @@ public class CommandManager implements CommandExecutor {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         LanguageManager lang = plugin.getLanguageManager();
         if (args.length == 0) {
+            // 不带参数：管理员和控制台看帮助，玩家看自己的挂机情况；之后和普通子命令走同样的检查
             SubCommand home = sender.hasPermission("yiyunafkpond.admin") || !(sender instanceof Player)
                     ? subCommands.get("help") : subCommands.get("me");
-            return home.execute(sender, new String[]{home.getName()});
+            args = new String[]{home.getName()};
         }
 
         SubCommand subCommand = getSubCommand(args[0]);

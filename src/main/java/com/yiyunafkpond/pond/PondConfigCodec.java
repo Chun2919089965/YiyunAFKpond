@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 /**
@@ -81,6 +82,14 @@ public final class PondConfigCodec {
                     continue;
                 }
                 pond.setMessageOverride(key, messages.getString(key));
+            }
+        }
+
+        // 供第三方插件通过 Pond#getCustomRewards 读取的自定义数值，插件本身不使用
+        ConfigurationSection custom = s.getConfigurationSection("custom-rewards");
+        if (custom != null) {
+            for (String key : custom.getKeys(false)) {
+                pond.addCustomReward(key, custom.getDouble(key));
             }
         }
         return pond;
@@ -235,6 +244,13 @@ public final class PondConfigCodec {
                 if (value != null) messages.put(key, value);
             }
             root.put("messages", messages);
+        }
+
+        Map<String, Double> customRewards = pond.getCustomRewards();
+        if (customRewards != null && !customRewards.isEmpty()) {
+            Map<String, Object> custom = YamlSync.section();
+            new TreeMap<>(customRewards).forEach((key, value) -> custom.put(key, wholeNumber(value)));
+            root.put("custom-rewards", custom);
         }
         return root;
     }

@@ -118,6 +118,29 @@ class PondConfigCodecTest {
         assertEquals(pond.getExpInterval(), reread.getExpInterval());
         assertEquals(pond.isPointEnabled(), reread.isPointEnabled());
         assertEquals(9, reread.getMaxX());
+        assertFalse(written.containsKey("custom-rewards"), "没有自定义数值时不写");
+    }
+
+    @Test
+    void customRewardsSurviveMigrationAndRoundTrip() throws Exception {
+        Pond legacy = PondConfigCodec.readV1("old", section("""
+                name: old
+                world: world
+                minPoint: {x: 0, y: 60, z: 0}
+                maxPoint: {x: 5, y: 65, z: 5}
+                customRewards:
+                  gems: 3
+                  tokens: 1.5
+                """), null, "world", w -> { });
+        Map<String, Object> written = PondConfigCodec.write(legacy);
+        assertTrue(written.containsKey("custom-rewards"), "1.0.x 的 customRewards 升级后应保留");
+
+        YamlConfiguration yaml = new YamlConfiguration();
+        YamlSync.sync(yaml.createSection("old"), written);
+        Pond reread = PondConfigCodec.readV2("old", yaml.getConfigurationSection("old"), null, "world", w -> {
+            throw new AssertionError(w);
+        });
+        assertEquals(Map.of("gems", 3.0, "tokens", 1.5), Map.copyOf(reread.getCustomRewards()));
     }
 
     @Test

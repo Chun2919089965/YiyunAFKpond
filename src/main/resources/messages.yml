@@ -95,16 +95,20 @@ teleport:
 
 # ─────────────────────────── 界面 ───────────────────────────
 # 可用占位符：{pool_name} {today} {max} {next}（距离下次发放）
+#   {scope}：这条进度按哪个上限计算，替换成下面 scope-pond / scope-server / scope-unlimited 的文字
 bossbar:
-  exp: "<exp>经验</exp> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
-  money: "<money>金币</money> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
-  points: "<points>点券</points> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  exp: "<exp>经验</exp>{scope} <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  money: "<money>金币</money>{scope} <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  points: "<points>点券</points>{scope} <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"
+  scope-pond: "<dark_gray>(本池)</dark_gray>"
+  scope-server: "<dark_gray>(全服)</dark_gray>"
+  scope-unlimited: ""
   # combined 模式：{parts} 会替换成下面几项用分隔符连起来的结果
   combined: "<accent>{pool_name}</accent>  <dark_gray>|</dark_gray>  {parts}"
   combined-separator: "  <dark_gray>·</dark_gray>  "
-  combined-exp: "<exp>经验</exp> <white>{today}</white><gray>/{max}"
-  combined-money: "<money>金币</money> <white>{today}</white><gray>/{max}"
-  combined-points: "<points>点券</points> <white>{today}</white><gray>/{max}"
+  combined-exp: "<exp>经验</exp>{scope} <white>{today}</white><gray>/{max}"
+  combined-money: "<money>金币</money>{scope} <white>{today}</white><gray>/{max}"
+  combined-points: "<points>点券</points>{scope} <white>{today}</white><gray>/{max}"
 
 # 常驻动作栏（config.yml 中 display.actionbar-status 开启后显示）
 # 可用占位符：{pool_name} {next} {next_exp} {next_money} {next_point} {online_players}
@@ -229,6 +233,7 @@ command:
     items: "<white>每 {every}</white> <dark_gray>·</dark_gray> <muted>抽 {rolls} 次，每次 {chance}% · {count} 种奖励 · 每日 {limit} 次"
     commands: "<white>每 {every}</white> <dark_gray>·</dark_gray> <muted>{count} 条命令"
     "off": "<dark_gray>未开启"
+    server-disabled: "<warning>全服已禁用</warning> <dark_gray>(config.yml → server-daily-limit)"
     no-permission: "所有人可进"
     enable: "启用"
     disable: "停用"
@@ -258,7 +263,7 @@ command:
     failed: "<error>传送失败。"
     disabled: "<error>挂机池 <accent>{pool_name}</accent><error> 已停用。"
     world-unloaded: "<error>挂机池 <accent>{pool_name}</accent><error> 所在的世界没有加载。"
-    no-access: "<error>你没有进入 <accent>{pool_name}</accent><error> 的权限。<muted>需要 yiyunafkpond.pool.{id} 或 yiyunafkpond.bypass.teleport"
+    no-access: "<error>你没有进入 <accent>{pool_name}</accent><error> 的权限。<muted>需要 {permission}"
 
   show:
     success: "<primary>正在显示 <accent>{pool_name}</accent><primary> 的边界（10 秒）。"

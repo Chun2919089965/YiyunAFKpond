@@ -16,11 +16,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 public final class ItemRewardService {
+    private static final long NOTICE_COOLDOWN_MS = 60_000L;
+
     private final YiyunAFKpond plugin;
     private final Random random;
+    private final Map<String, Long> lastNotice = new ConcurrentHashMap<>();
 
     public ItemRewardService(YiyunAFKpond plugin) {
         this(plugin, null);
@@ -114,7 +119,19 @@ public final class ItemRewardService {
         return new Result(true, itemName, amount, null);
     }
 
+    /** 玩家退出时清理提示冷却记录。 */
+    public void cleanup(UUID uuid) {
+        String prefix = uuid + ":";
+        lastNotice.keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
+    /** "次数已用完""背包满了"这类提示同一种每分钟最多一次，物品奖励间隔很短时也不会刷屏。 */
     private void notifyLimit(Player player, String key, Pond pond, String itemName, int amount) {
+        String cooldownKey = player.getUniqueId() + ":" + pond.getId() + ":" + key;
+        long now = System.currentTimeMillis();
+        Long last = lastNotice.get(cooldownKey);
+        if (last != null && now - last < NOTICE_COOLDOWN_MS) return;
+        lastNotice.put(cooldownKey, now);
         plugin.getUiManager().notify(player, plugin.getConfigManager().getSettings().limitChannel,
                 plugin.getLanguageManager().component(key,
                         "pool_name", pond.getName(), "pool_id", pond.getId(),

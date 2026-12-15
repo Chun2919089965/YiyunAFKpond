@@ -3,6 +3,7 @@ package com.yiyunafkpond.commands;
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.config.LanguageManager;
 import com.yiyunafkpond.pond.Pond;
+import com.yiyunafkpond.reward.RewardSession.Kind;
 import com.yiyunafkpond.reward.item.ItemRewardSettings;
 import com.yiyunafkpond.util.DurationParser;
 import com.yiyunafkpond.util.NumberRange;
@@ -40,11 +41,11 @@ public class InfoCommand extends BaseCommand {
                 "size", pond.getSize(),
                 "permission", pond.getRequiredPermission() != null ? pond.getRequiredPermission() : lang().raw("command.info.no-permission"),
                 "entry", entry != null ? String.format("%.1f, %.1f, %.1f", entry.getX(), entry.getY(), entry.getZ()) : lang().raw("common.none"),
-                "exp", rewardLine(pond.isExpEnabled(), pond.getExpInterval(), pond.getExpRange(), true,
+                "exp", rewardLine(Kind.EXP, pond.isExpEnabled(), pond.getExpInterval(), pond.getExpRange(), true,
                         pond.getXpRate(), pond.getExpMaxDaily(), false),
-                "money", rewardLine(pond.isMoneyEnabled(), pond.getMoneyInterval(), pond.getMoneyRange(), false,
+                "money", rewardLine(Kind.MONEY, pond.isMoneyEnabled(), pond.getMoneyInterval(), pond.getMoneyRange(), false,
                         pond.getMoneyRate(), pond.getMoneyMaxDaily(), true),
-                "points", rewardLine(pond.isPointEnabled(), pond.getPointInterval(), pond.getPointRange(), true,
+                "points", rewardLine(Kind.POINTS, pond.isPointEnabled(), pond.getPointInterval(), pond.getPointRange(), true,
                         pond.getPointRate(), pond.getPointMaxDaily(), false),
                 "items", itemsLine(pond.getItemRewardSettings()),
                 "commands", commandsLine(pond),
@@ -52,9 +53,10 @@ public class InfoCommand extends BaseCommand {
         return true;
     }
 
-    private String rewardLine(boolean enabled, long interval, NumberRange range, boolean integer,
+    private String rewardLine(Kind kind, boolean enabled, long interval, NumberRange range, boolean integer,
                               double multiplier, double limit, boolean decimalLimit) {
         if (!enabled) return lang().raw("command.info.off");
+        if (plugin.getRewardManager().isServerDisabled(kind)) return lang().raw("command.info.server-disabled");
         String multiplierText = multiplier == 1.0 ? "" : LanguageManager.format(lang().raw("command.info.multiplier"), "value", trim(multiplier));
         return LanguageManager.format(lang().raw("command.info.reward"),
                 "every", DurationParser.formatHuman(interval),

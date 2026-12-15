@@ -1,6 +1,7 @@
 package com.yiyunafkpond.api;
 
 import com.yiyunafkpond.YiyunAFKpond;
+import com.yiyunafkpond.config.Settings;
 import com.yiyunafkpond.data.PlayerData;
 import com.yiyunafkpond.pond.Pond;
 import org.bukkit.Location;
@@ -263,16 +264,40 @@ public final class YiyunAFKpondAPI {
 
     // ==================== 服务器限制 ====================
 
+    /** 全服经验每日上限：0 = 不限，-1 = 全服已禁用经验奖励（1.1.1 起）。 */
     public long getServerExpDailyLimit() {
-        return plugin.getConfigManager().getSettings().serverExpLimit;
+        return (long) apiValue(plugin.getConfigManager().getSettings().serverExp);
     }
 
+    /** 全服金币每日上限：0 = 不限，-1 = 全服已禁用金币奖励（1.1.1 起）。 */
     public double getServerMoneyDailyLimit() {
-        return plugin.getConfigManager().getSettings().serverMoneyLimit;
+        return apiValue(plugin.getConfigManager().getSettings().serverMoney);
     }
 
+    /** 全服点券每日上限：0 = 不限，-1 = 全服已禁用点券奖励（1.1.1 起）。 */
     public double getServerPointDailyLimit() {
-        return plugin.getConfigManager().getSettings().serverPointLimit;
+        return apiValue(plugin.getConfigManager().getSettings().serverPoints);
+    }
+
+    /**
+     * 某种奖励是否在 config.yml 中被全服禁用（server-daily-limit 写了 off）。（1.1.1 新增）
+     *
+     * @param rewardType exp / money / points（也接受 xp、point）
+     */
+    public boolean isServerRewardDisabled(String rewardType) {
+        if (rewardType == null) return false;
+        Settings settings = plugin.getConfigManager().getSettings();
+        return switch (rewardType.toLowerCase(Locale.ROOT)) {
+            case "exp", "xp" -> settings.serverExp.disabled();
+            case "money" -> settings.serverMoney.disabled();
+            case "points", "point" -> settings.serverPoints.disabled();
+            default -> false;
+        };
+    }
+
+    private static double apiValue(Settings.ServerLimit limit) {
+        if (limit.disabled()) return -1;
+        return limit.limited() ? limit.max() : 0;
     }
 
     // ==================== 插件信息 ====================

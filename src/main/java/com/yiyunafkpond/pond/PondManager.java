@@ -16,9 +16,13 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -194,24 +198,39 @@ public class PondManager {
                     if (a.getMinX() <= b.getMaxX() && a.getMaxX() >= b.getMinX()
                             && a.getMinY() <= b.getMaxY() && a.getMaxY() >= b.getMinY()
                             && a.getMinZ() <= b.getMaxZ() && a.getMaxZ() >= b.getMinZ()) {
+                        // 列表已按"范围小的在前"排序，重叠部分算作 a
                         plugin.getLogger().warning(String.format(
-                                "挂机池 %s 与 %s 在世界 %s 中区域重叠，重叠部分只会算作其中一个池",
-                                a.getId(), b.getId(), entry.getKey()));
+                                "挂机池 %s 与 %s 在世界 %s 中区域重叠，重叠部分算作范围更小的 %s",
+                                a.getId(), b.getId(), entry.getKey(), a.getId()));
                     }
                 }
             }
         }
     }
 
-    /** 按世界分组，区域查询时只遍历玩家所在世界的池。 */
+    /**
+     * 按世界分组，区域查询时只遍历玩家所在世界的池。
+     * 每个世界内按区域从小到大（相同大小按 ID）排序：重叠时范围更小的池优先，
+     * 适合"大池里套一个 VIP 小池"的布局，而且每次重载结果都一样。
+     */
     private void rebuildWorldIndex() {
         Map<String, List<Pond>> index = new ConcurrentHashMap<>();
         for (Pond pond : ponds.values()) {
             if (pond.getWorld() == null) continue;
             index.computeIfAbsent(pond.getWorld().getName(), k -> new ArrayList<>()).add(pond);
         }
-        index.replaceAll((k, v) -> List.copyOf(v));
+        Comparator<Pond> order = Comparator.comparingLong(PondManager::volume).thenComparing(Pond::getId);
+        index.replaceAll((k, v) -> {
+            v.sort(order);
+            return List.copyOf(v);
+        });
         pondsByWorld = index;
+    }
+
+    private static long volume(Pond pond) {
+        return ((long) pond.getMaxX() - pond.getMinX() + 1)
+                * ((long) pond.getMaxY() - pond.getMinY() + 1)
+                * ((long) pond.getMaxZ() - pond.getMinZ() + 1);
     }
 
     public void reloadPonds() {
@@ -283,9 +302,17 @@ public class PondManager {
         }
     }
 
-    /** 插件关闭时调用：写完最后一次保存后停止保存线程。 */
+    /**
+     * 插件关闭时调用：写完最后一次保存后停止保存线程。
+     * 如果 ponds.yml 在运行期间被手动修改过、但还没来得及重新加载，就不覆盖它，下次启动以文件为准。
+     */
     public void shutdown() {
-        savePonds(false);
+        flushPendingSaves();
+        if (fileBroken || isPondsFileModifiedOnDisk()) {
+            plugin.getLogger().info("ponds.yml 在运行期间被手动修改过且尚未重新加载，关闭时不覆盖该文件（下次启动以文件为准）");
+        } else {
+            performSave();
+        }
         saveExecutor.shutdown();
     }
 
@@ -294,6 +321,7 @@ public class PondManager {
             plugin.getLogger().warning("ponds.yml 存在语法错误，本次修改只保存在内存中。修正文件后执行 /yafk reload 会以文件为准");
             return;
         }
+        backupUnloadedExternalChanges();
         try {
             YamlConfiguration config = pondsConfig;
             config.set("config-version", ConfigMigrator.CONFIG_VERSION);
@@ -317,6 +345,26 @@ public class PondManager {
             plugin.debug("已保存 " + ponds.size() + " 个挂机池");
         } catch (Exception e) {
             plugin.getLogger().log(Level.SEVERE, "保存 ponds.yml 失败", e);
+        }
+    }
+
+    /**
+     * 磁盘上的 ponds.yml 和插件最后一次读写的内容不同，说明有手动修改还没加载（比如刚保存完文件就执行了命令）。
+     * 这时先把磁盘上的文件备份一份再写入，服主的修改不会无声无息地丢掉。
+     */
+    private void backupUnloadedExternalChanges() {
+        Path path = pondsFile.toPath();
+        try {
+            if (!Files.exists(path)) return;
+            String onDisk = Files.readString(path, StandardCharsets.UTF_8);
+            if (onDisk.equals(lastKnownFileContent)) return;
+            String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+            Path backup = path.resolveSibling(FILE_NAME + "." + stamp + ".bak");
+            Files.writeString(backup, onDisk, StandardCharsets.UTF_8);
+            plugin.getLogger().warning("ponds.yml 有尚未加载的手动修改，保存前已备份为 " + backup.getFileName()
+                    + "，如需恢复请对照该文件修改后执行 /yafk reload");
+        } catch (IOException e) {
+            plugin.getLogger().warning("检查 ponds.yml 是否被手动修改时出错: " + e.getMessage());
         }
     }
 
@@ -447,10 +495,14 @@ public class PondManager {
 
     /** 玩家现在是否真的在指定池内（发奖前的复核用）。 */
     public boolean isPlayerInside(Player player, Pond pond) {
-        if (player == null || pond == null) return false;
-        Location location = player.getLocation();
+        return player != null && isInside(player, player.getLocation(), pond);
+    }
+
+    /** 玩家位于 location 时是否算在指定池内（骑乘时使用放宽判定，并把座位实体的位置也算进来）。 */
+    public boolean isInside(Player player, Location location, Pond pond) {
+        if (location == null || pond == null) return false;
         if (pond.isInPond(location)) return true;
-        if (!player.isInsideVehicle()) return false;
+        if (player == null || !player.isInsideVehicle()) return false;
         double tolerance = plugin.getConfigManager().getSettings().seatTolerance;
         if (pond.isInPondSeated(location, tolerance)) return true;
         Entity vehicle = player.getVehicle();

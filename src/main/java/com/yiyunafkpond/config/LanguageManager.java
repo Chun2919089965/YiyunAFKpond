@@ -84,9 +84,12 @@ public class LanguageManager {
             if (autoComplete && ConfigMigrator.complete(loaded, defaults, Set.of())) {
                 changed = true;
             }
+            if (ConfigMigrator.refreshUnchangedDefaults(loaded, defaults, ConfigMigrator.REVISED_MESSAGE_DEFAULTS)) {
+                changed = true;
+            }
             if (changed && allowWrite) {
                 configManager.saveQuietly(file, loaded);
-                plugin.getLogger().info("已自动补全 messages.yml 中缺失的文字");
+                plugin.getLogger().info("已更新 messages.yml：补全缺失的文字，未改动过的默认文字已换成新版");
             }
         }
         apply(loaded, defaults);

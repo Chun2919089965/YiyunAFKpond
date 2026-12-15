@@ -99,7 +99,15 @@ public class UIManager {
 
     public void registerPlayerForUpdate(Player player) {
         registered.add(player.getUniqueId());
-        updatePlayerUI(player);
+        // 进池通常发生在移动事件里，此时玩家坐标还是移动前的位置，立刻刷新会被位置复核挡掉；
+        // 下一 tick 再刷新，BossBar 马上出现，不用等下一轮定时刷新
+        plugin.getSchedulerManager().getAdapter().runAtEntityLater(player, () -> updatePlayerUI(player), 1L);
+    }
+
+    /** 玩家当前显示着几条本插件的 BossBar（调试与测试用）。 */
+    public int getBossBarCount(UUID uuid) {
+        EnumMap<BarType, BossBar> bars = playerBossBars.get(uuid);
+        return bars == null ? 0 : bars.size();
     }
 
     public void unregisterPlayerForUpdate(Player player) {
@@ -167,78 +175,165 @@ public class UIManager {
 
     // ==================== BossBar ====================
 
-    private void updateSeparateBars(Player player, Pond pond, PlayerData data) {
-        Settings settings = settings();
-        Object[] ph = placeholders(player, pond, data);
-        updateBar(player, BarType.EXP, pond.isExpEnabled(), pond.getExpMaxDaily(),
-                data.getDailyExpByPool(pond.getId()), "bossbar.exp", settings.expBarColor, ph,
-                "today", data.getDailyExpByPool(pond.getId()), "max", limitText(pond.getExpMaxDaily(), false),
-                "next", nextText(player, Kind.EXP));
-        updateBar(player, BarType.MONEY, pond.isMoneyEnabled(), pond.getMoneyMaxDaily(),
-                data.getDailyMoneyByPool(pond.getId()), "bossbar.money", settings.moneyBarColor, ph,
-                "today", RewardManager.formatMoney(data.getDailyMoneyByPool(pond.getId())),
-                "max", limitText(pond.getMoneyMaxDaily(), true), "next", nextText(player, Kind.MONEY));
-        updateBar(player, BarType.POINT, pond.isPointEnabled(), pond.getPointMaxDaily(),
-                data.getDailyPointByPool(pond.getId()), "bossbar.points", settings.pointBarColor, ph,
-                "today", data.getDailyPointByPool(pond.getId()), "max", limitText(pond.getPointMaxDaily(), false),
-                "next", nextText(player, Kind.POINTS));
-        hideBar(player.getUniqueId(), BarType.COMBINED);
+    private static final List<Kind> BAR_KINDS = List.of(Kind.EXP, Kind.MONEY, Kind.POINTS);
+
+    /**
+     * 一条奖励的显示内容。
+     *
+     * @param countdown 两个上限都没有，进度表示"距离下次发放"
+     */
+    private record BarState(double progress, boolean countdown, String today, String max, String scope) {
     }
 
-    private void updateBar(Player player, BarType type, boolean enabled, double max, double current,
-                           String key, BossBar.Color color, Object[] common, Object... extra) {
+    /**
+     * 计算某种奖励该怎么显示；返回 null 表示不显示。
+     * <ul>
+     *     <li>池里没开启、全服已禁用、玩家拿不到（缺少 Vault/PlayerPoints 或对应权限）：不显示</li>
+     *     <li>本池/全服有上限：按剩余更少的那个显示进度，领满后按 hide-when-full 隐藏</li>
+     *     <li>都不限：hide-when-unlimited 为 false 时显示距离下次发放的进度</li>
+     * </ul>
+     */
+    private BarState evaluate(Player player, Pond pond, PlayerData data, Kind kind) {
+        RewardManager rewards = plugin.getRewardManager();
+        if (rewards == null || rewards.effectiveInterval(pond, kind) <= 0) return null;
+        if (!canReceive(player, kind)) return null;
+
+        String id = pond.getId();
+        double pondToday;
+        double pondMax;
+        double serverToday;
+        switch (kind) {
+            case EXP -> {
+                pondToday = data.getDailyExpByPool(id);
+                pondMax = pond.getExpMaxDaily();
+                serverToday = data.getTodayExp();
+            }
+            case MONEY -> {
+                pondToday = data.getDailyMoneyByPool(id);
+                pondMax = pond.getMoneyMaxDaily();
+                serverToday = data.getTodayMoney();
+            }
+            case POINTS -> {
+                pondToday = data.getDailyPointByPool(id);
+                pondMax = pond.getPointMaxDaily();
+                serverToday = data.getTodayPoint();
+            }
+            default -> {
+                return null;
+            }
+        }
+
         Settings settings = settings();
+        boolean decimal = kind == Kind.MONEY;
+        LimitView limit = LimitView.pick(pondToday, pondMax, serverToday, rewards.serverLimit(kind).max());
+        if (limit != null) {
+            if (limit.full() && settings.bossbarHideWhenFull) return null;
+            String scopeKey = limit.scope() == LimitView.Scope.SERVER ? "bossbar.scope-server" : "bossbar.scope-pond";
+            return new BarState(limit.progress(), false, amountText(limit.today(), decimal),
+                    limitText(limit.max(), decimal), lang().raw(scopeKey));
+        }
+        if (settings.bossbarHideWhenUnlimited) return null;
+        double progress = Math.max(0.0, rewards.getCycleProgress(player.getUniqueId(), kind));
+        return new BarState(progress, true, amountText(pondToday, decimal),
+                lang().raw("common.unlimited"), lang().raw("bossbar.scope-unlimited"));
+    }
+
+    /** 玩家实际拿得到这种奖励：金币需要 Vault 经济和 yiyunafkpond.reward.money 权限，点券同理。 */
+    private boolean canReceive(Player player, Kind kind) {
+        return switch (kind) {
+            case EXP -> true;
+            case MONEY -> plugin.getHookManager().isVaultPresent()
+                    && player.hasPermission("yiyunafkpond.reward.money");
+            case POINTS -> plugin.getHookManager().isPlayerPointsPresent()
+                    && player.hasPermission("yiyunafkpond.reward.point");
+            default -> false;
+        };
+    }
+
+    private void updateSeparateBars(Player player, Pond pond, PlayerData data) {
         UUID uuid = player.getUniqueId();
-        if (!enabled || (max <= 0 && settings.bossbarHideWhenUnlimited)) {
-            hideBar(uuid, type);
-            return;
+        Object[] common = placeholders(player, pond, data);
+        for (Kind kind : BAR_KINDS) {
+            BarType type = barType(kind);
+            BarState state = evaluate(player, pond, data, kind);
+            if (state == null) {
+                hideBar(uuid, type);
+                continue;
+            }
+            Component title = lang().component(titleKey(kind), concat(common, new Object[]{
+                    "today", state.today(), "max", state.max(), "scope", state.scope(),
+                    "next", nextText(player, kind)}));
+            showBar(player, type, title, (float) state.progress(), barColor(state, staticColor(kind)));
         }
-        double progress = max > 0 ? Math.min(1.0, current / max) : 0.0;
-        if (max > 0 && progress >= 1.0 && settings.bossbarHideWhenFull) {
-            hideBar(uuid, type);
-            return;
-        }
-        Component title = lang().component(key, concat(common, extra));
-        BossBar.Color barColor = settings.bossbarDynamicColor ? ColorUtil.getBossBarColorByProgress(progress) : color;
-        showBar(player, type, title, (float) progress, barColor);
+        hideBar(uuid, BarType.COMBINED);
     }
 
     private void updateCombinedBar(Player player, Pond pond, PlayerData data) {
-        Settings settings = settings();
         UUID uuid = player.getUniqueId();
         hideBar(uuid, BarType.EXP);
         hideBar(uuid, BarType.MONEY);
         hideBar(uuid, BarType.POINT);
 
         List<Component> parts = new ArrayList<>();
-        double highest = -1;
-        if (pond.isExpEnabled() && (pond.getExpMaxDaily() > 0 || !settings.bossbarHideWhenUnlimited)) {
-            long today = data.getDailyExpByPool(pond.getId());
-            parts.add(lang().component("bossbar.combined-exp", "today", today, "max", limitText(pond.getExpMaxDaily(), false)));
-            if (pond.getExpMaxDaily() > 0) highest = Math.max(highest, Math.min(1.0, today / (double) pond.getExpMaxDaily()));
+        BarState shown = null;
+        for (Kind kind : BAR_KINDS) {
+            BarState state = evaluate(player, pond, data, kind);
+            if (state == null) continue;
+            parts.add(lang().component("bossbar.combined-" + kindKey(kind),
+                    "today", state.today(), "max", state.max(), "scope", state.scope()));
+            // 合并后的进度：有上限的部分里最接近领满的；全都不限时取最快要发放的
+            if (shown == null || (shown.countdown() && !state.countdown())
+                    || (shown.countdown() == state.countdown() && state.progress() > shown.progress())) {
+                shown = state;
+            }
         }
-        if (pond.isMoneyEnabled() && (pond.getMoneyMaxDaily() > 0 || !settings.bossbarHideWhenUnlimited)) {
-            double today = data.getDailyMoneyByPool(pond.getId());
-            parts.add(lang().component("bossbar.combined-money", "today", RewardManager.formatMoney(today),
-                    "max", limitText(pond.getMoneyMaxDaily(), true)));
-            if (pond.getMoneyMaxDaily() > 0) highest = Math.max(highest, Math.min(1.0, today / pond.getMoneyMaxDaily()));
-        }
-        if (pond.isPointEnabled() && (pond.getPointMaxDaily() > 0 || !settings.bossbarHideWhenUnlimited)) {
-            int today = data.getDailyPointByPool(pond.getId());
-            parts.add(lang().component("bossbar.combined-points", "today", today,
-                    "max", limitText(pond.getPointMaxDaily(), false)));
-            if (pond.getPointMaxDaily() > 0) highest = Math.max(highest, Math.min(1.0, today / pond.getPointMaxDaily()));
-        }
-        if (parts.isEmpty() || (highest >= 1.0 && settings.bossbarHideWhenFull)) {
+        if (shown == null) {
             hideBar(uuid, BarType.COMBINED);
             return;
         }
         Component joined = Component.join(JoinConfiguration.separator(lang().component("bossbar.combined-separator")), parts);
         Component title = lang().component("bossbar.combined", placeholders(player, pond, data))
                 .replaceText(builder -> builder.matchLiteral("{parts}").once().replacement(joined));
-        double progress = Math.max(0, highest);
-        BossBar.Color barColor = settings.bossbarDynamicColor ? ColorUtil.getBossBarColorByProgress(progress) : settings.expBarColor;
-        showBar(player, BarType.COMBINED, title, (float) progress, barColor);
+        showBar(player, BarType.COMBINED, title, (float) shown.progress(), barColor(shown, settings().expBarColor));
+    }
+
+    private BossBar.Color barColor(BarState state, BossBar.Color staticColor) {
+        // 倒计时进度不是"离上限多近"，不套用蓝→红的动态颜色
+        if (state.countdown() || !settings().bossbarDynamicColor) return staticColor;
+        return ColorUtil.getBossBarColorByProgress(state.progress());
+    }
+
+    private BossBar.Color staticColor(Kind kind) {
+        Settings settings = settings();
+        return switch (kind) {
+            case MONEY -> settings.moneyBarColor;
+            case POINTS -> settings.pointBarColor;
+            default -> settings.expBarColor;
+        };
+    }
+
+    private static BarType barType(Kind kind) {
+        return switch (kind) {
+            case MONEY -> BarType.MONEY;
+            case POINTS -> BarType.POINT;
+            default -> BarType.EXP;
+        };
+    }
+
+    private static String kindKey(Kind kind) {
+        return switch (kind) {
+            case MONEY -> "money";
+            case POINTS -> "points";
+            default -> "exp";
+        };
+    }
+
+    private static String titleKey(Kind kind) {
+        return "bossbar." + kindKey(kind);
+    }
+
+    private static String amountText(double value, boolean decimal) {
+        return decimal ? RewardManager.formatMoney(value) : String.valueOf((long) value);
     }
 
     private void showBar(Player player, BarType type, Component title, float progress, BossBar.Color color) {

@@ -21,10 +21,10 @@ import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
@@ -36,7 +36,8 @@ public class ConfigManager {
     private static final String CONFIG_FILE_NAME = "config.yml";
     private static final String PONDS_FILE_NAME = "ponds.yml";
     private static final String MESSAGES_FILE_NAME = "messages.yml";
-    private static final long RELOAD_COOLDOWN_MS = 1000;
+    /** 文件最后一次变化后等待多久再检查（毫秒）。 */
+    private static final long QUIET_PERIOD_MS = 300;
 
     private final YiyunAFKpond plugin;
     private final File configFile;
@@ -49,7 +50,6 @@ public class ConfigManager {
     private WatchService watchService;
     private final AtomicBoolean watching = new AtomicBoolean(false);
     private Thread watchThread;
-    private final Map<String, Long> lastReloadTimes = new ConcurrentHashMap<>();
 
     public ConfigManager(YiyunAFKpond plugin) {
         this.plugin = plugin;
@@ -236,11 +236,17 @@ public class ConfigManager {
         watchThread = null;
     }
 
+    /**
+     * 文件变化后先记下时间，等它安静 {@link #QUIET_PERIOD_MS} 毫秒（编辑器写完）再检查一次。
+     * 连续多次保存只会在最后一次之后检查，不会漏掉任何一次修改；
+     * 检查时会比对内容，内容没变（比如插件自己写的）就什么都不做。
+     */
     private void watchLoop() {
+        Map<String, Long> pending = new LinkedHashMap<>();
         while (watching.get()) {
             WatchKey key;
             try {
-                key = watchService.poll(100, TimeUnit.MILLISECONDS);
+                key = watchService.poll(50, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
@@ -250,34 +256,40 @@ public class ConfigManager {
                 plugin.getLogger().warning("配置文件监听异常: " + e.getMessage());
                 break;
             }
-            if (key == null) continue;
 
-            for (WatchEvent<?> event : key.pollEvents()) {
-                if (event.kind() == StandardWatchEventKinds.OVERFLOW) continue;
-                String fileName = String.valueOf(event.context());
-                if (CONFIG_FILE_NAME.equals(fileName) || PONDS_FILE_NAME.equals(fileName)
-                        || MESSAGES_FILE_NAME.equals(fileName)) {
-                    handleWatchedFileChange(fileName);
+            if (key != null) {
+                for (WatchEvent<?> event : key.pollEvents()) {
+                    if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
+                        // 事件太多被丢弃时，三个文件都检查一遍
+                        long now = System.currentTimeMillis();
+                        pending.put(CONFIG_FILE_NAME, now);
+                        pending.put(PONDS_FILE_NAME, now);
+                        pending.put(MESSAGES_FILE_NAME, now);
+                        continue;
+                    }
+                    String fileName = String.valueOf(event.context());
+                    if (CONFIG_FILE_NAME.equals(fileName) || PONDS_FILE_NAME.equals(fileName)
+                            || MESSAGES_FILE_NAME.equals(fileName)) {
+                        pending.put(fileName, System.currentTimeMillis());
+                    }
+                }
+                if (!key.reset()) break;
+            }
+
+            long now = System.currentTimeMillis();
+            Iterator<Map.Entry<String, Long>> it = pending.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> entry = it.next();
+                if (now - entry.getValue() >= QUIET_PERIOD_MS) {
+                    it.remove();
+                    handleWatchedFileChange(entry.getKey());
                 }
             }
-            if (!key.reset()) break;
         }
         watching.set(false);
     }
 
     private void handleWatchedFileChange(String fileName) {
-        long now = System.currentTimeMillis();
-        Long last = lastReloadTimes.get(fileName);
-        if (last != null && now - last < RELOAD_COOLDOWN_MS) return;
-        lastReloadTimes.put(fileName, now);
-
-        // 等编辑器写完
-        try {
-            Thread.sleep(150);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         try {
             plugin.getSchedulerManager().getAdapter().runSync(() -> {
                 if (!plugin.isEnabled() || !plugin.isFullyInitialized()) return;

@@ -117,6 +117,51 @@ public final class ConfigMigrator {
                 "&#6CA6CD背包空间不足，未能领取 &#ADD8E6%item_name% x%amount%&#6CA6CD。"});
     }
 
+    /**
+     * 同一配置版本内调整过的默认文字：键 → 以前版本的默认值。
+     * 服主没改过（仍等于旧默认值）的会换成新默认文字，改过的保持不动。
+     */
+    public static final Map<String, List<String>> REVISED_MESSAGE_DEFAULTS = new LinkedHashMap<>();
+    static {
+        // 1.1.0 → 1.1.1：BossBar 标题加入 {scope}（本池/全服）
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.exp", List.of(
+                "<exp>经验</exp> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"));
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.money", List.of(
+                "<money>金币</money> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"));
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.points", List.of(
+                "<points>点券</points> <white>{today}</white><gray>/{max}</gray>  <dark_gray>|</dark_gray>  <muted>{next}后发放"));
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.combined-exp", List.of(
+                "<exp>经验</exp> <white>{today}</white><gray>/{max}"));
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.combined-money", List.of(
+                "<money>金币</money> <white>{today}</white><gray>/{max}"));
+        REVISED_MESSAGE_DEFAULTS.put("bossbar.combined-points", List.of(
+                "<points>点券</points> <white>{today}</white><gray>/{max}"));
+        // 1.1.0 → 1.1.1：/yafk tp 的提示改为显示实际需要的权限
+        REVISED_MESSAGE_DEFAULTS.put("command.tp.no-access", List.of(
+                "<error>你没有进入 <accent>{pool_name}</accent><error> 的权限。<muted>需要 yiyunafkpond.pool.{id} 或 yiyunafkpond.bypass.teleport"));
+    }
+
+    /**
+     * 把仍等于旧默认值的文字换成 defaults 中的新默认值。
+     *
+     * @return 是否有改动
+     */
+    public static boolean refreshUnchangedDefaults(ConfigurationSection target, ConfigurationSection defaults,
+                                                   Map<String, List<String>> previousDefaults) {
+        boolean changed = false;
+        for (Map.Entry<String, List<String>> entry : previousDefaults.entrySet()) {
+            String key = entry.getKey();
+            String current = target.getString(key);
+            String fresh = defaults.getString(key);
+            if (current == null || fresh == null || current.equals(fresh)) continue;
+            if (entry.getValue().contains(current)) {
+                target.set(key, fresh);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public static int versionOf(ConfigurationSection config) {
         return config.getInt("config-version", 1);
     }

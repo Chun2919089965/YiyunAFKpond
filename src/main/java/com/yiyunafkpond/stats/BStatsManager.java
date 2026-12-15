@@ -111,7 +111,9 @@ public class BStatsManager {
         }));
     }
 
+    /** config.yml 变化后调用：只有 general.bstats 开关真的变了才重启统计。 */
     public void reload() {
+        if (isEnabled() == (metrics != null)) return;
         shutdown();
         init();
     }

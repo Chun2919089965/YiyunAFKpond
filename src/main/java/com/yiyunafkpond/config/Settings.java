@@ -37,6 +37,24 @@ public final class Settings {
 
     public enum BossbarMode { SEPARATE, COMBINED }
 
+    /**
+     * 全服每日上限（server-daily-limit）。
+     * <ul>
+     *     <li>{@code disabled} 为 true：全服都不发这种奖励（配置写 off）</li>
+     *     <li>{@code max > 0}：一个玩家在所有池里加起来每天最多获得多少</li>
+     *     <li>其余情况（0 或负数）：不限</li>
+     * </ul>
+     */
+    public record ServerLimit(boolean disabled, double max) {
+        public static final ServerLimit UNLIMITED = new ServerLimit(false, 0);
+        public static final ServerLimit DISABLED = new ServerLimit(true, 0);
+
+        /** 是否有生效的数值上限。 */
+        public boolean limited() {
+            return !disabled && max > 0;
+        }
+    }
+
     /** 音效配置："音效名:音量:音调"。 */
     public record SoundSpec(String key, float volume, float pitch) {
         static SoundSpec parse(String raw) {
@@ -81,9 +99,9 @@ public final class Settings {
 
     // daily
     public final LocalTime resetTime;
-    public final long serverExpLimit;
-    public final double serverMoneyLimit;
-    public final double serverPointLimit;
+    public final ServerLimit serverExp;
+    public final ServerLimit serverMoney;
+    public final ServerLimit serverPoints;
 
     // display
     public final NotifyChannel rewardChannel;
@@ -139,9 +157,9 @@ public final class Settings {
             parsedReset = LocalTime.MIDNIGHT;
         }
         resetTime = parsedReset;
-        serverExpLimit = Math.max(0L, c.getLong("server-daily-limit.exp", 0L));
-        serverMoneyLimit = Math.max(0.0, c.getDouble("server-daily-limit.money", 0.0));
-        serverPointLimit = Math.max(0.0, c.getDouble("server-daily-limit.points", 0.0));
+        serverExp = serverLimit(c, "server-daily-limit.exp", true);
+        serverMoney = serverLimit(c, "server-daily-limit.money", false);
+        serverPoints = serverLimit(c, "server-daily-limit.points", true);
 
         rewardChannel = channel(c, "display.notify.rewards", NotifyChannel.ACTIONBAR);
         enterLeaveChannel = channel(c, "display.notify.enter-leave", NotifyChannel.CHAT);
@@ -169,7 +187,7 @@ public final class Settings {
         bossbarStyle = enumValue(c, "display.bossbar.style", BossBar.Overlay.class, BossBar.Overlay.NOTCHED_20);
         bossbarDynamicColor = c.getBoolean("display.bossbar.dynamic-color", true);
         bossbarHideWhenFull = c.getBoolean("display.bossbar.hide-when-full", true);
-        bossbarHideWhenUnlimited = c.getBoolean("display.bossbar.hide-when-unlimited", true);
+        bossbarHideWhenUnlimited = c.getBoolean("display.bossbar.hide-when-unlimited", false);
         expBarColor = enumValue(c, "display.bossbar.colors.exp", BossBar.Color.class, BossBar.Color.GREEN);
         moneyBarColor = enumValue(c, "display.bossbar.colors.money", BossBar.Color.class, BossBar.Color.YELLOW);
         pointBarColor = enumValue(c, "display.bossbar.colors.points", BossBar.Color.class, BossBar.Color.PURPLE);
@@ -226,6 +244,47 @@ public final class Settings {
             warn(path, raw, "不是有效的时长", DurationParser.formatConfig(fallback));
             return fallback;
         }
+    }
+
+    /**
+     * 解析全服上限：数字 = 上限，0 或负数 = 不限，off = 全服禁用。
+     * YAML 会把不带引号的 off / no / false 读成布尔值 false，这里一并按"禁用"处理。
+     */
+    private ServerLimit serverLimit(FileConfiguration c, String path, boolean integer) {
+        Object raw = c.get(path);
+        if (raw == null) return ServerLimit.UNLIMITED;
+        if (raw instanceof Boolean enabled) {
+            return enabled ? ServerLimit.UNLIMITED : ServerLimit.DISABLED;
+        }
+        if (raw instanceof Number number) {
+            return limitOf(path, raw, number.doubleValue(), integer);
+        }
+        String text = raw.toString().trim().toLowerCase(Locale.ROOT);
+        switch (text) {
+            case "off", "false", "no", "disabled", "disable", "关闭", "禁用" -> {
+                return ServerLimit.DISABLED;
+            }
+            case "", "unlimited", "不限" -> {
+                return ServerLimit.UNLIMITED;
+            }
+            default -> {
+                try {
+                    return limitOf(path, raw, Double.parseDouble(text), integer);
+                } catch (NumberFormatException e) {
+                    warn(path, raw, "应为数字（0 = 不限）或 off（全服禁用）", "0（不限）");
+                    return ServerLimit.UNLIMITED;
+                }
+            }
+        }
+    }
+
+    private ServerLimit limitOf(String path, Object raw, double value, boolean integer) {
+        if (!Double.isFinite(value)) {
+            warn(path, raw, "应为有限的数字", "0（不限）");
+            return ServerLimit.UNLIMITED;
+        }
+        if (value <= 0) return ServerLimit.UNLIMITED;
+        return new ServerLimit(false, integer ? Math.floor(value) : value);
     }
 
     private NotifyChannel channel(FileConfiguration c, String path, NotifyChannel fallback) {

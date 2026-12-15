@@ -75,6 +75,9 @@ public class YiyunAFKpond extends JavaPlugin {
         securityManager = new SecurityManager(this);
         uiManager = new UIManager(this);
         auditLogger = new AuditLogger(this);
+        rewardManager = new RewardManager(this);
+        // API 在启用时就创建好：依赖本插件的插件在自己的 onEnable 里即可拿到（挂机池数据在服务器启动完成后加载）
+        api = new YiyunAFKpondAPI(this);
 
         commandManager = new CommandManager(this);
         PluginCommand command = getCommand("yiyunafkpond");
@@ -95,8 +98,6 @@ public class YiyunAFKpond extends JavaPlugin {
     }
 
     private void initCoreModules() {
-        rewardManager = new RewardManager(this);
-        api = new YiyunAFKpondAPI(this);
         bStatsManager = new BStatsManager(this);
         bStatsManager.init();
 

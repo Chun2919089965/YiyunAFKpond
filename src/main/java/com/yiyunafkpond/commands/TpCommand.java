@@ -2,7 +2,6 @@ package com.yiyunafkpond.commands;
 
 import com.yiyunafkpond.YiyunAFKpond;
 import com.yiyunafkpond.pond.Pond;
-import com.yiyunafkpond.security.SecurityManager;
 import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -27,11 +26,12 @@ public class TpCommand extends BaseCommand {
             send(sender, "command.tp.disabled", "pool_name", pond.getName());
             return true;
         }
-        boolean allowed = player.hasPermission(plugin.getConfigManager().getSettings().teleportBypassPermission)
-                || SecurityManager.hasPoolNode(player, pond)
-                || plugin.getSecurityManager().canPlayerEnterPool(player, pond);
-        if (!allowed) {
-            send(sender, "command.tp.no-access", "pool_name", pond.getName(), "id", pond.getId());
+        // 和走进池子用同一套进入权限判断：没有进入权限的话，传送到池中心也会被取消
+        if (!plugin.getSecurityManager().canPlayerEnterPool(player, pond)) {
+            String permission = pond.getRequiredPermission() != null
+                    ? pond.getRequiredPermission() : "yiyunafkpond.pool." + pond.getId();
+            send(sender, "command.tp.no-access", "pool_name", pond.getName(), "id", pond.getId(),
+                    "permission", permission);
             return true;
         }
         Location target = pond.getCenterLocation();
